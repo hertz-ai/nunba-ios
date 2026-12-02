@@ -2,6 +2,7 @@ import { NativeModules, DeviceEventEmitter } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import endpointResolver from './endpointResolver';
 import apiCache from './apiCache';
+import { reportFailure } from './apiFailure';
 import { linkHevolveAccount } from './signupApi';
 
 // Surface server errors so screens don't silently render empty.
@@ -32,25 +33,20 @@ DeviceEventEmitter.addListener('authChanged', () => {
 const CLOUD_ORIGIN = 'https://azurekong.hertzai.com';
 const _isCloudUrl = (url) => typeof url === 'string' && url.startsWith(`${CLOUD_ORIGIN}/`);
 
-const _emitApiError = (path, status, method, url) => {
-  try {
-    DeviceEventEmitter.emit('ApiError', { path, status, method });
-  } catch (_) {}
+// The one failure reporter is apiFailure.reportFailure (vendored from
+// Android: the ApiError banner, failover on 5xx/0, and no banner for a
+// feature that is switched off).  iOS adds only the cloud-401 re-login
+// beside it.
+const _reportFailure = (path, response, json, method, url) => {
+  reportFailure(path, response, json, method);
   // A 401 from the selected desktop means the desktop has not allowed this
   // phone; signing in again cannot fix that, so only a cloud 401 re-logs in.
-  if (status === 401 && _isCloudUrl(url)) {
+  if (response.status === 401 && _isCloudUrl(url)) {
     const now = Date.now();
     if (now - _sessionExpiredEmittedAt > SESSION_EXPIRED_DEBOUNCE_MS) {
       _sessionExpiredEmittedAt = now;
       try { DeviceEventEmitter.emit('SessionExpired', { path }); } catch (_) {}
     }
-  }
-  // 5xx and 0 (network) are server-side / transport faults — fall over
-  // to the next peer in the priority chain.  4xx (auth, validation) is
-  // the caller's responsibility — keep the current endpoint since
-  // retrying a different peer won't help.
-  if (status >= 500 || status === 0) {
-    try { endpointResolver.invalidateCache(); } catch (_) {}
   }
 };
 const _safeJson = async (response) => {
@@ -293,31 +289,40 @@ const get = async (path, params) => {
   const cacheKey = `GET:${path}:${base}:${params ? JSON.stringify(params) : ''}`;
   return apiCache.wrap(cacheKey, null, 30000, async () => {
     const { url, response } = await _socialFetch(path, params, { method: 'GET' });
-    if (!response.ok) _emitApiError(path, response.status, 'GET', url);
-    return _safeJson(response);
+    const json = await _safeJson(response);
+    _reportFailure(path, response, json, 'GET', url);
+    return json;
   });
 };
 
 const post = async (path, body) => {
   const { url, response } = await _socialFetch(path, undefined, { method: 'POST', body });
-  if (!response.ok) _emitApiError(path, response.status, 'POST', url);
   const json = await _safeJson(response);
+  _reportFailure(path, response, json, 'POST', url);
   if (response.ok) _bustForPath(path);
   return json;
 };
 
 const patch = async (path, body) => {
   const { url, response } = await _socialFetch(path, undefined, { method: 'PATCH', body });
-  if (!response.ok) _emitApiError(path, response.status, 'PATCH', url);
   const json = await _safeJson(response);
+  _reportFailure(path, response, json, 'PATCH', url);
+  if (response.ok) _bustForPath(path);
+  return json;
+};
+
+const put = async (path, body) => {
+  const { url, response } = await _socialFetch(path, undefined, { method: 'PUT', body });
+  const json = await _safeJson(response);
+  _reportFailure(path, response, json, 'PUT', url);
   if (response.ok) _bustForPath(path);
   return json;
 };
 
 const del = async (path) => {
   const { url, response } = await _socialFetch(path, undefined, { method: 'DELETE' });
-  if (!response.ok) _emitApiError(path, response.status, 'DELETE', url);
   const json = await _safeJson(response);
+  _reportFailure(path, response, json, 'DELETE', url);
   if (response.ok) _bustForPath(path);
   return json;
 };
@@ -401,6 +406,9 @@ export const bleEncounterApi = {
       avatar_style: avatar_style || 'studio_ghibli',
       vibe_tags: vibe_tags || [],
     }),
+
+  getPersona: () => get('/encounter/persona'),
+  setPersona: (fields) => put('/encounter/persona', fields),
 
   // J200 — phone registers current rotating pubkey
   registerPubkey: (pubkey) =>
@@ -514,6 +522,8 @@ export const challengesApi = {
 // --- Seasons ---
 export const seasonsApi = {
   current: () => get('/seasons/current'),
+  upcoming: () => get('/seasons/upcoming'),
+  past: () => get('/seasons/past'),
   leaderboard: (id, params) => get(`/seasons/${id}/leaderboard`, params),
   achievements: (id) => get(`/seasons/${id}/achievements`),
 };
@@ -855,10 +865,40 @@ export const shareApi = {
   stats: () => get('/share/stats'),
 };
 
+// The channel routes' field names are mapped to what the screens read here, at
+// the boundary, so a screen never has to know: a binding is {channel_type,
+// channel_sender_id, is_active}, a conversation entry carries channel_type, and
+// the history route pages by page/per_page and filters by channel_type.
+export const channelBindingForUi = (b) => (b && typeof b === 'object' ? {
+  ...b,
+  channel: b.channel_type,
+  sender_id: b.channel_sender_id,
+  status: b.is_active === false ? 'inactive' : 'active',
+} : b);
+
+export const channelEntryForUi = (e) => (e && typeof e === 'object' ? {
+  ...e,
+  channel: e.channel_type,
+} : e);
+
+// {limit, offset, channel} (what the screens send) -> {per_page, page, channel_type}
+export const channelHistoryParams = (params = {}) => {
+  const { limit, offset, channel, ...rest } = params;
+  const out = { ...rest };
+  const perPage = limit > 0 ? limit : undefined;
+  if (perPage) out.per_page = perPage;
+  if (perPage && offset > 0) out.page = Math.floor(offset / perPage) + 1;
+  if (channel) out.channel_type = channel;
+  return out;
+};
+
+const _mapData = (promise, fn) => promise.then((res) => (
+  res && res.success && Array.isArray(res.data) ? { ...res, data: res.data.map(fn) } : res));
+
 // --- Channels (enhanced with messaging + notification routing from Nunba-HART) ---
 export const channelsApi = {
   catalog: () => get('/channels/catalog'),
-  bindings: () => get('/channels/bindings'),
+  bindings: () => _mapData(get('/channels/bindings'), channelBindingForUi),
   createBinding: (data) => post('/channels/bindings', data),
   removeBinding: (id) => del(`/channels/bindings/${id}`),
   setPreferred: (id) => patch(`/channels/bindings/${id}/preferred`, {}),
@@ -876,7 +916,10 @@ export const channelsApi = {
   }),
   whatsappSend: (to, text) => post('/channels/whatsapp/send', { to, text }),
   presence: () => get('/channels/presence'),
-  conversationHistory: (params) => get('/channels/conversations', params),
+  oauthStart: (channelType) =>
+    post('/channels/oauth/start', { channel_type: channelType }),
+  conversationHistory: (params) => _mapData(
+    get('/channels/conversations', channelHistoryParams(params)), channelEntryForUi),
   // Send a message through a channel (Nunba-HART ChannelAdapter pattern)
   sendMessage: (data) => post('/channels/send', data),
   // Send a notification through a channel (Nunba-HART ResponseRouter pattern)
