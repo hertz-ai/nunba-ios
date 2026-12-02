@@ -2,6 +2,7 @@ import { NativeModules, DeviceEventEmitter } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import endpointResolver from './endpointResolver';
 import apiCache from './apiCache';
+import { reportFailure } from './apiFailure';
 import { linkHevolveAccount } from './signupApi';
 
 // Surface server errors so screens don't silently render empty.
@@ -32,25 +33,20 @@ DeviceEventEmitter.addListener('authChanged', () => {
 const CLOUD_ORIGIN = 'https://azurekong.hertzai.com';
 const _isCloudUrl = (url) => typeof url === 'string' && url.startsWith(`${CLOUD_ORIGIN}/`);
 
-const _emitApiError = (path, status, method, url) => {
-  try {
-    DeviceEventEmitter.emit('ApiError', { path, status, method });
-  } catch (_) {}
+// The one failure reporter is apiFailure.reportFailure (vendored from
+// Android: the ApiError banner, failover on 5xx/0, and no banner for a
+// feature that is switched off).  iOS adds only the cloud-401 re-login
+// beside it.
+const _reportFailure = (path, response, json, method, url) => {
+  reportFailure(path, response, json, method);
   // A 401 from the selected desktop means the desktop has not allowed this
   // phone; signing in again cannot fix that, so only a cloud 401 re-logs in.
-  if (status === 401 && _isCloudUrl(url)) {
+  if (response.status === 401 && _isCloudUrl(url)) {
     const now = Date.now();
     if (now - _sessionExpiredEmittedAt > SESSION_EXPIRED_DEBOUNCE_MS) {
       _sessionExpiredEmittedAt = now;
       try { DeviceEventEmitter.emit('SessionExpired', { path }); } catch (_) {}
     }
-  }
-  // 5xx and 0 (network) are server-side / transport faults — fall over
-  // to the next peer in the priority chain.  4xx (auth, validation) is
-  // the caller's responsibility — keep the current endpoint since
-  // retrying a different peer won't help.
-  if (status >= 500 || status === 0) {
-    try { endpointResolver.invalidateCache(); } catch (_) {}
   }
 };
 const _safeJson = async (response) => {
@@ -293,39 +289,40 @@ const get = async (path, params) => {
   const cacheKey = `GET:${path}:${base}:${params ? JSON.stringify(params) : ''}`;
   return apiCache.wrap(cacheKey, null, 30000, async () => {
     const { url, response } = await _socialFetch(path, params, { method: 'GET' });
-    if (!response.ok) _emitApiError(path, response.status, 'GET', url);
-    return _safeJson(response);
+    const json = await _safeJson(response);
+    _reportFailure(path, response, json, 'GET', url);
+    return json;
   });
 };
 
 const post = async (path, body) => {
   const { url, response } = await _socialFetch(path, undefined, { method: 'POST', body });
-  if (!response.ok) _emitApiError(path, response.status, 'POST', url);
   const json = await _safeJson(response);
+  _reportFailure(path, response, json, 'POST', url);
   if (response.ok) _bustForPath(path);
   return json;
 };
 
 const patch = async (path, body) => {
   const { url, response } = await _socialFetch(path, undefined, { method: 'PATCH', body });
-  if (!response.ok) _emitApiError(path, response.status, 'PATCH', url);
   const json = await _safeJson(response);
+  _reportFailure(path, response, json, 'PATCH', url);
   if (response.ok) _bustForPath(path);
   return json;
 };
 
 const put = async (path, body) => {
   const { url, response } = await _socialFetch(path, undefined, { method: 'PUT', body });
-  if (!response.ok) _emitApiError(path, response.status, 'PUT', url);
   const json = await _safeJson(response);
+  _reportFailure(path, response, json, 'PUT', url);
   if (response.ok) _bustForPath(path);
   return json;
 };
 
 const del = async (path) => {
   const { url, response } = await _socialFetch(path, undefined, { method: 'DELETE' });
-  if (!response.ok) _emitApiError(path, response.status, 'DELETE', url);
   const json = await _safeJson(response);
+  _reportFailure(path, response, json, 'DELETE', url);
   if (response.ok) _bustForPath(path);
   return json;
 };

@@ -130,3 +130,20 @@ describe('PUT follows the same rules (iOS #3 adds put)', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('one failure reporter: apiFailure.reportFailure (review of #3)', () => {
+  test('a switched-off feature (503 "... feature flag is off") raises no banner and no failover', async () => {
+    fetch.mockResolvedValue({ok: false, status: 503,
+      json: async () => ({success: false, error: 'conversations feature flag is off'})});
+    await bleEncounterApi.getDiscoverable();
+    expect(emitted('ApiError')).toHaveLength(0);
+    expect(resolver.invalidateCache).not.toHaveBeenCalled();
+  });
+
+  test('a real server fault still raises the banner and fails over', async () => {
+    fetch.mockResolvedValue(status(500));
+    await bleEncounterApi.getDiscoverable();
+    expect(emitted('ApiError')).toHaveLength(1);
+    expect(resolver.invalidateCache).toHaveBeenCalled();
+  });
+});
