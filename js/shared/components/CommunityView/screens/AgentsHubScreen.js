@@ -199,6 +199,27 @@ const AgentsHubScreen = () => {
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="light-content" backgroundColor={BG} />
 
+      {/* The route hides the stack header, so the screen draws its own way
+          back: an iPhone has no hardware back button, and without this the
+          only way out was the edge swipe. */}
+      <View style={styles.header}>
+        {navigation.canGoBack?.() ? (
+          <TouchableOpacity
+            onPress={() => navigation.goBack()}
+            style={styles.backButton}
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          >
+            <Ionicons name="arrow-back" size={24} color="#FFF" />
+          </TouchableOpacity>
+        ) : (
+          <View style={styles.backButton} />
+        )}
+        <Text style={styles.headerTitle} accessibilityRole="header">Agents</Text>
+        <View style={styles.backButton} />
+      </View>
+
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
@@ -273,6 +294,15 @@ const AgentsHubScreen = () => {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: BG },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: wp('4%'),
+    paddingVertical: 12,
+  },
+  backButton: { width: 40, height: 40, justifyContent: 'center' },
+  headerTitle: { color: '#FFF', fontSize: 18, fontWeight: '700' },
   scrollContent: { padding: wp('4%'), paddingBottom: hp('5%') },
   searchWrap: {
     flexDirection: 'row', alignItems: 'center',
