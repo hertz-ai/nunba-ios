@@ -147,3 +147,18 @@ describe('one failure reporter: apiFailure.reportFailure (review of #3)', () => 
     expect(resolver.invalidateCache).toHaveBeenCalled();
   });
 });
+
+describe('a token reader that never calls back does not hang the request', () => {
+  // Audit of #3 (2026-12-08): socialApi's own unbounded getters waited
+  // forever on a silent native callback; apiHelpers' settle within
+  // NATIVE_CALLBACK_TIMEOUT_MS and the call goes out without a bearer.
+  test.each([
+    ['cloud Social (HARTOS slot)', 'getHartosToken', () => bleEncounterApi.getDiscoverable()],
+    ['legacy HTTPS (account token)', 'getAccessToken', () => codingApi.goals()],
+  ])('%s', async (_name, reader, call) => {
+    NativeModules.OnboardingModule[reader].mockImplementationOnce(() => {});
+    await call();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][1].headers.Authorization).toBeUndefined();
+  }, 10000);
+});

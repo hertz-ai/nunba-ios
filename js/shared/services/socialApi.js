@@ -4,6 +4,7 @@ import endpointResolver from './endpointResolver';
 import apiCache from './apiCache';
 import { reportFailure } from './apiFailure';
 import { linkHevolveAccount } from './signupApi';
+import { getUserId, getAccessToken, NATIVE_CALLBACK_TIMEOUT_MS } from './apiHelpers';
 
 // Surface server errors so screens don't silently render empty.
 // HARTOS returning 500 on /communities or /posts was previously invisible
@@ -106,16 +107,10 @@ const _resolveSocialBase = async () => {
   return `${_apiBase}/api/social`;
 };
 
-const getUserId = () =>
-  new Promise((resolve, reject) => {
-    try {
-      NativeModules.OnboardingModule.getUser_id((userId) => {
-        resolve(userId);
-      });
-    } catch (err) {
-      reject(err);
-    }
-  });
+// getUserId and getAccessToken are apiHelpers' (vendored from RN): they
+// settle within NATIVE_CALLBACK_TIMEOUT_MS. The copies that stood here waited
+// forever when the native side never called back, the hang RN main's
+// apiHelpers documents (Games hub on a spinner for six minutes).
 
 const buildUrl = (path, params, base) => {
   let url = `${base}${path}`;
@@ -131,31 +126,23 @@ const buildUrl = (path, params, base) => {
   return url;
 };
 
-const getAccessToken = () =>
-  new Promise((resolve, reject) => {
-    try {
-      NativeModules.OnboardingModule.getAccessToken((token) => {
-        resolve(token);
-      });
-    } catch (err) {
-      reject(err);
-    }
-  });
-
 // Bridged HARTOS-native token (see signupApi.js linkHevolveAccount / HARTOS
 // integrations/social/api.py link_hevolve), kept in its own Keychain slot
 // (setHartosToken/getHartosToken) separate from the Hevolve access_token
 // used by _mailerHeaders below. HARTOS's require_auth only accepts its own
 // JWTs/api_tokens — the opaque Hevolve access_token was never valid here,
 // which is why /api/social/* previously 401'd regardless of token freshness.
+// iOS-only slot with no apiHelpers reader; bounded the same way (null after
+// NATIVE_CALLBACK_TIMEOUT_MS or on a throw) so a silent native side cannot
+// hang every cloud Social call.
 const getHartosToken = () =>
-  new Promise((resolve, reject) => {
+  new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), NATIVE_CALLBACK_TIMEOUT_MS);
+    const finish = (token) => { clearTimeout(timer); resolve(token); };
     try {
-      NativeModules.OnboardingModule.getHartosToken((token) => {
-        resolve(token);
-      });
-    } catch (err) {
-      reject(err);
+      NativeModules.OnboardingModule.getHartosToken(finish);
+    } catch (_) {
+      finish(null);
     }
   });
 
