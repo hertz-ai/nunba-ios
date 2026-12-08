@@ -1,8 +1,9 @@
 /**
- * The agent screens name the signed-in user on a platform without
- * Android's ActivityStarterModule (iOS).  Before getUserIdOrZero, both
- * screens sent user_id 0 there: AgentsHub listed no agents and
- * CustomBotChat talked to the default agent (nunba-ios #4, 2026-11-27).
+ * The agent screens name the signed-in user through OnboardingModule, on
+ * Android and iOS.  Before getUserIdOrZero, both screens asked
+ * ActivityStarterModule.getUser_Id, which no platform defines, and sent
+ * user_id 0: AgentsHub listed no agents and CustomBotChat talked to the
+ * default agent (nunba-ios #4, 2026-11-27; audit of #193, 2026-12-08).
  */
 
 let mockNativeModules;
@@ -53,16 +54,18 @@ global.requestAnimationFrame = global.requestAnimationFrame || ((cb) => setTimeo
 describe('getUserIdOrZero', () => {
   beforeEach(() => jest.resetModules());
 
-  test("Android's ActivityStarterModule answers first, as before", async () => {
+  test('Android reads the OnboardingModule user too', async () => {
+    // ActivityStarterModule defines no getUser_Id on any platform (audit of
+    // #193): a mock of one is never consulted.
     mockNativeModules = {
       ActivityStarterModule: { getUser_Id: () => 42 },
       OnboardingModule: { getUser_id: (cb) => cb('17350') },
     };
     const { getUserIdOrZero } = require('../js/shared/services/apiHelpers');
-    expect(await getUserIdOrZero()).toBe(42);
+    expect(await getUserIdOrZero()).toBe(17350);
   });
 
-  test('without it (iOS) the OnboardingModule user is used', async () => {
+  test('iOS reads the OnboardingModule user', async () => {
     mockNativeModules = iosModules();
     const { getUserIdOrZero } = require('../js/shared/services/apiHelpers');
     expect(await getUserIdOrZero()).toBe(17350);
