@@ -51,10 +51,12 @@ export const wrap = async (key, _body, ttlMs, fetcher) => {
     return hit.value;
   }
   const value = await fetcher();
+  // A failed answer is not cached: the next call asks the server again
+  // instead of replaying the failure for the whole TTL.
   if (value != null && value.success !== false && !value.error) {
     store.set(key, { at: now, ttl: ttlMs, value });
+    evictIfNeeded();
   }
-  evictIfNeeded();
   return value;
 };
 

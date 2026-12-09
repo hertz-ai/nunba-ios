@@ -131,7 +131,7 @@ const PrivacySettingsScreen = () => {
       await NativeModules.PeerLinkModule.setDesktopEndpoint(desktopAddress);
       endpointResolver.invalidateCache();
       apiCache.bustAll();
-      setDesktopStatus(desktopAddress.trim() ? 'Desktop selected. Allow this iPhone on the desktop if asked, then return to Encounters.' : 'Desktop disconnected. Social features use the cloud.');
+      setDesktopStatus(desktopAddress.trim() ? 'Desktop selected. Allow this phone on the desktop if asked, then return to Encounters.' : 'Desktop disconnected. Social features use the cloud.');
       // Loading consent history must not keep the Connect button busy.
       void fetchConsents();
     } catch (e) { setDesktopStatus(e.message || 'Could not connect to desktop.'); }
@@ -247,7 +247,7 @@ const PrivacySettingsScreen = () => {
       {typeof NativeModules.PeerLinkModule?.setDesktopEndpoint === 'function' && (
         <View style={styles.scopeCard}>
           <Text style={styles.scopeLabel}>Connect to Nunba desktop</Text>
-          <Text style={styles.scopeDesc}>Enter your desktop address to use it for Encounters and social. The desktop will ask you to allow this iPhone. When the desktop can't be reached, the cloud is used.</Text>
+          <Text style={styles.scopeDesc}>Enter your desktop address to use it for Encounters and social. The desktop will ask you to allow this phone. When the desktop can't be reached, the cloud is used.</Text>
           <TextInput accessibilityLabel="Desktop address" value={desktopAddress} onChangeText={setDesktopAddress}
             autoCapitalize="none" autoCorrect={false} keyboardType="url" placeholder="http://your-desktop.local:5000"
             placeholderTextColor="#888" style={{color: '#FFF', borderColor: '#888', borderWidth: 1, padding: 10, marginBottom: 10}} />
