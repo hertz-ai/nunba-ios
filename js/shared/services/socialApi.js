@@ -2,7 +2,9 @@ import { NativeModules, DeviceEventEmitter } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import endpointResolver from './endpointResolver';
 import apiCache from './apiCache';
+import { reportFailure } from './apiFailure';
 import { linkHevolveAccount } from './signupApi';
+import { getUserId, getAccessToken, NATIVE_CALLBACK_TIMEOUT_MS } from './apiHelpers';
 
 // Surface server errors so screens don't silently render empty.
 // HARTOS returning 500 on /communities or /posts was previously invisible
@@ -32,25 +34,20 @@ DeviceEventEmitter.addListener('authChanged', () => {
 const CLOUD_ORIGIN = 'https://azurekong.hertzai.com';
 const _isCloudUrl = (url) => typeof url === 'string' && url.startsWith(`${CLOUD_ORIGIN}/`);
 
-const _emitApiError = (path, status, method, url) => {
-  try {
-    DeviceEventEmitter.emit('ApiError', { path, status, method });
-  } catch (_) {}
+// The one failure reporter is apiFailure.reportFailure (vendored from
+// Android: the ApiError banner, failover on 5xx/0, and no banner for a
+// feature that is switched off).  iOS adds only the cloud-401 re-login
+// beside it.
+const _reportFailure = (path, response, json, method, url) => {
+  reportFailure(path, response, json, method);
   // A 401 from the selected desktop means the desktop has not allowed this
   // phone; signing in again cannot fix that, so only a cloud 401 re-logs in.
-  if (status === 401 && _isCloudUrl(url)) {
+  if (response.status === 401 && _isCloudUrl(url)) {
     const now = Date.now();
     if (now - _sessionExpiredEmittedAt > SESSION_EXPIRED_DEBOUNCE_MS) {
       _sessionExpiredEmittedAt = now;
       try { DeviceEventEmitter.emit('SessionExpired', { path }); } catch (_) {}
     }
-  }
-  // 5xx and 0 (network) are server-side / transport faults — fall over
-  // to the next peer in the priority chain.  4xx (auth, validation) is
-  // the caller's responsibility — keep the current endpoint since
-  // retrying a different peer won't help.
-  if (status >= 500 || status === 0) {
-    try { endpointResolver.invalidateCache(); } catch (_) {}
   }
 };
 const _safeJson = async (response) => {
@@ -110,16 +107,10 @@ const _resolveSocialBase = async () => {
   return `${_apiBase}/api/social`;
 };
 
-const getUserId = () =>
-  new Promise((resolve, reject) => {
-    try {
-      NativeModules.OnboardingModule.getUser_id((userId) => {
-        resolve(userId);
-      });
-    } catch (err) {
-      reject(err);
-    }
-  });
+// getUserId and getAccessToken are apiHelpers' (vendored from RN): they
+// settle within NATIVE_CALLBACK_TIMEOUT_MS. The copies that stood here waited
+// forever when the native side never called back, the hang RN main's
+// apiHelpers documents (Games hub on a spinner for six minutes).
 
 const buildUrl = (path, params, base) => {
   let url = `${base}${path}`;
@@ -135,31 +126,23 @@ const buildUrl = (path, params, base) => {
   return url;
 };
 
-const getAccessToken = () =>
-  new Promise((resolve, reject) => {
-    try {
-      NativeModules.OnboardingModule.getAccessToken((token) => {
-        resolve(token);
-      });
-    } catch (err) {
-      reject(err);
-    }
-  });
-
 // Bridged HARTOS-native token (see signupApi.js linkHevolveAccount / HARTOS
 // integrations/social/api.py link_hevolve), kept in its own Keychain slot
 // (setHartosToken/getHartosToken) separate from the Hevolve access_token
 // used by _mailerHeaders below. HARTOS's require_auth only accepts its own
 // JWTs/api_tokens — the opaque Hevolve access_token was never valid here,
 // which is why /api/social/* previously 401'd regardless of token freshness.
+// iOS-only slot with no apiHelpers reader; bounded the same way (null after
+// NATIVE_CALLBACK_TIMEOUT_MS or on a throw) so a silent native side cannot
+// hang every cloud Social call.
 const getHartosToken = () =>
-  new Promise((resolve, reject) => {
+  new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), NATIVE_CALLBACK_TIMEOUT_MS);
+    const finish = (token) => { clearTimeout(timer); resolve(token); };
     try {
-      NativeModules.OnboardingModule.getHartosToken((token) => {
-        resolve(token);
-      });
-    } catch (err) {
-      reject(err);
+      NativeModules.OnboardingModule.getHartosToken(finish);
+    } catch (_) {
+      finish(null);
     }
   });
 
@@ -293,39 +276,40 @@ const get = async (path, params) => {
   const cacheKey = `GET:${path}:${base}:${params ? JSON.stringify(params) : ''}`;
   return apiCache.wrap(cacheKey, null, 30000, async () => {
     const { url, response } = await _socialFetch(path, params, { method: 'GET' });
-    if (!response.ok) _emitApiError(path, response.status, 'GET', url);
-    return _safeJson(response);
+    const json = await _safeJson(response);
+    _reportFailure(path, response, json, 'GET', url);
+    return json;
   });
 };
 
 const post = async (path, body) => {
   const { url, response } = await _socialFetch(path, undefined, { method: 'POST', body });
-  if (!response.ok) _emitApiError(path, response.status, 'POST', url);
   const json = await _safeJson(response);
+  _reportFailure(path, response, json, 'POST', url);
   if (response.ok) _bustForPath(path);
   return json;
 };
 
 const patch = async (path, body) => {
   const { url, response } = await _socialFetch(path, undefined, { method: 'PATCH', body });
-  if (!response.ok) _emitApiError(path, response.status, 'PATCH', url);
   const json = await _safeJson(response);
+  _reportFailure(path, response, json, 'PATCH', url);
   if (response.ok) _bustForPath(path);
   return json;
 };
 
 const put = async (path, body) => {
   const { url, response } = await _socialFetch(path, undefined, { method: 'PUT', body });
-  if (!response.ok) _emitApiError(path, response.status, 'PUT', url);
   const json = await _safeJson(response);
+  _reportFailure(path, response, json, 'PUT', url);
   if (response.ok) _bustForPath(path);
   return json;
 };
 
 const del = async (path) => {
   const { url, response } = await _socialFetch(path, undefined, { method: 'DELETE' });
-  if (!response.ok) _emitApiError(path, response.status, 'DELETE', url);
   const json = await _safeJson(response);
+  _reportFailure(path, response, json, 'DELETE', url);
   if (response.ok) _bustForPath(path);
   return json;
 };
