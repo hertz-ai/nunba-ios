@@ -25,7 +25,7 @@ test('explicit desktop selection resets routing but never grants device access',
  expect(NativeModules.PeerLinkModule.setDesktopEndpoint).toHaveBeenCalledWith('http://172.20.10.13:5000');
  expect(resolver.invalidateCache).toHaveBeenCalledTimes(1);
  expect(consentApi.grant).not.toHaveBeenCalled();
- expect(JSON.stringify(root.toJSON())).toContain('Allow this iPhone on the desktop');
+ expect(JSON.stringify(root.toJSON())).toContain('Allow this phone on the desktop');
 });
 test('a failed desktop health check leaves routing unchanged and shows the error', async () => {
  NativeModules.PeerLinkModule.setDesktopEndpoint.mockRejectedValue(new Error('Desktop unreachable'));
