@@ -12,89 +12,8 @@ import * as Animatable from 'react-native-animatable';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useNavigation } from '@react-navigation/native';
-import { NativeModules } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import useChannelStore from '../../../channelStore';
 import InAppOAuthService from '../../../services/InAppOAuthService';
-
-// TEMP DEBUG (2026-07-27) — real devices have no way to set the
-// hevolve_api_base AsyncStorage override (simulator testing did this by
-// editing the app container's manifest.json directly on disk, not possible
-// on hardware). Long-press the header title to point this device at a
-// local HARTOS server for testing real-gateway channels (e.g. WhatsApp),
-// bypassing the cloud deploy gap. Remove once there's a real debug menu.
-const _promptApiBaseOverride = async () => {
-  const current = (await AsyncStorage.getItem('hevolve_api_base')) || '';
-  Alert.prompt(
-    'API Base Override',
-    `Current: ${current || '(none — using cloud)'}\n\nEnter a local server URL (e.g. http://192.168.1.7:6777), or leave blank to clear.`,
-    async (value) => {
-      const trimmed = (value || '').trim();
-      if (trimmed) {
-        await AsyncStorage.setItem('hevolve_api_base', trimmed);
-        Alert.alert('Saved', `Now pointing at: ${trimmed}`);
-      } else {
-        await AsyncStorage.removeItem('hevolve_api_base');
-        Alert.alert('Cleared', 'Back to normal endpoint resolution (cloud).');
-      }
-    },
-    'plain-text',
-    current,
-  );
-};
-
-// TEMP DEBUG (2026-07-28) — the app's normal token self-heal
-// (ensureFreshHartosToken) chains through Hevolve's cloud refresh
-// endpoint even when pointed at a local server override, and that cloud
-// endpoint has a strict rate limit (1/sec, 5/min, 15/hour, 300/day) that
-// heavy local testing exhausts, silently breaking the self-heal (it
-// swallows the failure and leaves the stale/expired token in place).
-// Single-tap the header to inject a known-good local HARTOS bearer
-// token directly into the Keychain, bypassing that chain entirely for
-// local testing. Remove once there's a real debug menu.
-const _promptHartosTokenOverride = async () => {
-  const m = NativeModules.OnboardingModule;
-  const current = await new Promise((resolve) => {
-    if (typeof m?.getHartosToken !== 'function') return resolve('');
-    m.getHartosToken((t) => resolve(t || ''));
-  });
-  Alert.prompt(
-    'HARTOS Token Override',
-    `Current len=${current.length} tail=${current.slice(-8)}\n\nPaste a known-good bearer token to inject directly (bypasses the cloud refresh chain).`,
-    async (value) => {
-      const trimmed = (value || '').trim();
-      if (trimmed && typeof m?.setHartosToken === 'function') {
-        await m.setHartosToken(trimmed);
-        Alert.alert('Saved', `Token set (len=${trimmed.length}).`);
-      }
-    },
-    'plain-text',
-    '',
-  );
-};
-
-// TEMP DIAGNOSTIC (2026-07-06, fixed 2026-07-08) — remove once the
-// token-expiry loop is root-caused. Surfaces what actually authenticates
-// the Connect call. Was reading getAccessToken() (the Hevolve OTP token),
-// but /api/social/* calls send the separate HARTOS token — that mismatch
-// meant this diagnostic could never explain a "Missing or invalid
-// Authorization header" failure. Also surfaces which host endpointResolver
-// picked, since cloud-vs-local routing is the other leading theory.
-// Debug builds add the error and which endpoint served the call to the alert.
-// Release builds show the plain message. Never put any part of a credential
-// in user-visible text, in either build.
-const _debugDetail = async (err) => {
-  if (!__DEV__) return '';
-  let src;
-  try {
-    const resolver = require('../../../services/endpointResolver').default;
-    const { url, source } = await resolver.getApiBase();
-    src = `${source} (${url})`;
-  } catch (e) {
-    src = `<threw: ${e?.message}>`;
-  }
-  return `\n\n[debug] ${err ? `${err.message || err}\n[debug] ` : ''}endpoint=${src}`;
-};
 
 const CHANNEL_COLORS = {
   whatsapp: '#25D366',
@@ -212,13 +131,10 @@ const ChannelSetupScreen = () => {
           { text: 'OK', onPress: () => navigation.goBack() },
         ]);
       } else {
-        Alert.alert(
-          'Error',
-          `${res.error || 'Failed to connect channel. Please try again.'}${await _debugDetail()}`,
-        );
+        Alert.alert('Error', res.error || 'Failed to connect channel. Please try again.');
       }
     } catch (e) {
-      Alert.alert('Error', `Failed to connect channel. Please try again.${await _debugDetail(e)}`);
+      Alert.alert('Error', 'Failed to connect channel. Please try again.');
     } finally {
       setConnecting(false);
     }
@@ -474,15 +390,9 @@ const ChannelSetupScreen = () => {
         <TouchableOpacity onPress={handleBack} style={styles.backButton}>
           <Ionicons name="arrow-back" size={24} color="#FFF" />
         </TouchableOpacity>
-        <TouchableOpacity
-          onPress={__DEV__ ? _promptHartosTokenOverride : undefined}
-          onLongPress={__DEV__ ? _promptApiBaseOverride : undefined}
-          activeOpacity={1}
-        >
-          <Text style={styles.headerTitle}>
-            {step === 1 ? 'Add Channel' : 'Configure'}
-          </Text>
-        </TouchableOpacity>
+        <Text style={styles.headerTitle}>
+          {step === 1 ? 'Add Channel' : 'Configure'}
+        </Text>
         <View style={styles.headerSpacer} />
       </View>
 
