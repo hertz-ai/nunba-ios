@@ -1,4 +1,4 @@
-import { NativeModules } from 'react-native';
+import { NativeModules, Platform } from 'react-native';
 import { getAuthHeaders, getUserId } from './apiHelpers';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import endpointResolver from './endpointResolver';
@@ -57,16 +57,58 @@ const get = async (path, params) => {
   return response.json();
 };
 
+/**
+ * How long an iOS POST to the person's own desktop (source 'lan') waits.
+ * fetch sets no timeout, so iOS gives the request its 60 s default: on
+ * 2026-12-03 the desktop answered an iPhone "hi" in 66 s and the phone had
+ * already shown "Could not reach the bot".  An agent turn on the desktop can
+ * run its whole recipe first (14 min 22 s measured 2026-11-26), so it gets the
+ * 30 minutes Android's user client gives the LAN desktop (#191).
+ */
+export const IOS_LAN_TURN_TIMEOUT_MS = 30 * 60 * 1000;
+
+/** Only iOS calls to the LAN desktop wait longer; every other call keeps fetch. */
+export const needsLongLanWait = (platformOs, source) =>
+  platformOs === 'ios' && source === 'lan';
+
+// fetch cannot carry a timeout through to iOS, XMLHttpRequest can
+// (RCTNetworking sets it as the request's timeoutInterval).
+const postWithTimeout = (url, headers, body, timeoutMs) =>
+  new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    Object.keys(headers || {}).forEach((k) => {
+      if (headers[k] !== undefined && headers[k] !== null) {
+        xhr.setRequestHeader(k, headers[k]);
+      }
+    });
+    xhr.timeout = timeoutMs;
+    xhr.onload = () => {
+      try {
+        resolve(JSON.parse(xhr.responseText));
+      } catch (e) {
+        reject(e);
+      }
+    };
+    xhr.onerror = () => reject(new TypeError('Network request failed'));
+    xhr.ontimeout = () => reject(new TypeError('Network request timed out'));
+    xhr.send(body);
+  });
+
 const post = async (path, body) => {
   const [headers, base] = await Promise.all([
     getHeaders(),
     _resolveChatBase(),
   ]);
   const url = buildUrl(path, undefined, base);
+  const payload = JSON.stringify(body);
+  if (needsLongLanWait(Platform?.OS, endpointResolver.getLastSource())) {
+    return postWithTimeout(url, headers, payload, IOS_LAN_TURN_TIMEOUT_MS);
+  }
   const response = await fetch(url, {
     method: 'POST',
     headers,
-    body: JSON.stringify(body),
+    body: payload,
   });
   return response.json();
 };

@@ -31,8 +31,8 @@ import {
 } from 'react-native-responsive-screen';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import { useNavigation } from '@react-navigation/native';
-import { NativeModules } from 'react-native';
 import { chatApi } from '../../../services/chatApi';
+import { getUserIdOrZero } from '../../../services/apiHelpers';
 
 const BLUE = '#0078FF';
 const BG   = '#000000';
@@ -61,16 +61,6 @@ const BUILTIN_AGENTS = [
 const PLACEHOLDER_GOALS = [
   { id: 'goal_default', name: 'Set a goal',  icon: 'add-circle-outline' },
 ];
-
-const userIdOrZero = () => {
-  try {
-    const m = NativeModules?.ActivityStarterModule;
-    if (m && typeof m.getUser_Id === 'function') {
-      return Number(m.getUser_Id()) || 0;
-    }
-  } catch (_) {}
-  return 0;
-};
 
 const BuiltinCard = ({ agent, onPress }) => (
   <TouchableOpacity
@@ -142,7 +132,7 @@ const AgentsHubScreen = () => {
   const loadCustomBots = useCallback(async () => {
     setLoading(true);
     try {
-      const userId = userIdOrZero();
+      const userId = await getUserIdOrZero();
       const res = await chatApi.getCustomBots(userId);
       const list = Array.isArray(res) ? res : (Array.isArray(res?.data) ? res.data : []);
       setCustomBots(list);
@@ -208,6 +198,27 @@ const AgentsHubScreen = () => {
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="light-content" backgroundColor={BG} />
+
+      {/* The route hides the stack header, so the screen draws its own way
+          back: an iPhone has no hardware back button, and without this the
+          only way out was the edge swipe. */}
+      <View style={styles.header}>
+        {navigation.canGoBack?.() ? (
+          <TouchableOpacity
+            onPress={() => navigation.goBack()}
+            style={styles.backButton}
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          >
+            <Ionicons name="arrow-back" size={24} color="#FFF" />
+          </TouchableOpacity>
+        ) : (
+          <View style={styles.backButton} />
+        )}
+        <Text style={styles.headerTitle} accessibilityRole="header">Agents</Text>
+        <View style={styles.backButton} />
+      </View>
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
@@ -283,6 +294,15 @@ const AgentsHubScreen = () => {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: BG },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: wp('4%'),
+    paddingVertical: 12,
+  },
+  backButton: { width: 40, height: 40, justifyContent: 'center' },
+  headerTitle: { color: '#FFF', fontSize: 18, fontWeight: '700' },
   scrollContent: { padding: wp('4%'), paddingBottom: hp('5%') },
   searchWrap: {
     flexDirection: 'row', alignItems: 'center',
