@@ -111,6 +111,11 @@ const CustomBotChatScreen = () => {
         prompt_name: botName,
         message: text,
         text,
+        // A typed turn wants a typed answer.  custom_gpt hands media_mode to
+        // the desktop's /chat, which answers 'audio' when none is sent: it
+        // speaks the reply on the desktop and folds the singing line into a
+        // recipe's search words.
+        media_mode: 'text',
       });
       if (!mountedRef.current) return;
       const botMsg = {
