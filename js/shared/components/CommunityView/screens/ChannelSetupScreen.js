@@ -24,6 +24,7 @@ import Ionicons from 'react-native-vector-icons/Ionicons';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useNavigation } from '@react-navigation/native';
 import useChannelStore from '../../../channelStore';
+import { channelsApi } from '../../../services/socialApi';
 import InAppOAuthService from '../../../services/InAppOAuthService';
 
 const CHANNEL_COLORS = {
@@ -55,6 +56,7 @@ const getIcon = (ch) => CHANNEL_ICONS[(ch || '').toLowerCase()] || CHANNEL_ICONS
 // pairing); 'qr_session' covers other QR-paired channels. Both render the
 // same scan-QR UI.
 const isQrAuth = (authMethod) => authMethod === 'qr_session' || authMethod === 'gateway_qr';
+const isOAuthAuth = (authMethod) => authMethod === 'oauth' || authMethod === 'oauth2';
 
 const ChannelSetupScreen = () => {
   const navigation = useNavigation();
@@ -101,27 +103,57 @@ const ChannelSetupScreen = () => {
     }
   };
 
-  // Ported from Android (#464/#465): in-app PKCE OAuth click-through for
-  // auth_method 'oauth2' channels (Teams, Google Chat, etc). Same
-  // createBinding call as handleConnect, keyed by channel_type (matches
-  // the backend field fixed 2026-07-08).
+  // #464 (2026-06-22): OAuth click-through.  Replaces the pre-#464
+  // fallback where OAuth channels (Slack/Discord/Teams/Google/Twitter/
+  // Twitch/Line/Meta) fell through to the generic field form and asked
+  // users to paste client_id/secret/redirect_uri manually.
+  //
+  // Flow: tap "Connect with X" → POST /channels/oauth/start → server
+  // returns auth_url → Linking.openURL → user taps Authorize in
+  // browser → server redirects to hevolve://oauth-complete?... →
+  // deepLinkService emits 'oauth_complete' → we navigate back +
+  // refresh bindings.
+  // #465 (2026-06-22): OAuth runs entirely in-app via PKCE — no
+  // server hop.  The InAppOAuthService talks directly to each
+  // provider's /authorize + /token endpoints, stashes the code_verifier
+  // locally, captures the redirect via deepLinkService, exchanges the
+  // code for a token, persists it to AsyncStorage, and posts a
+  // binding to HARTOS so the agent layer knows about it.
   const oauthSubRef = useRef(null);
   const handleOAuthConnect = useCallback(async () => {
     if (!selectedChannel) return;
     setConnecting(true);
     try {
       const token = await InAppOAuthService.startOAuth(selectedChannel.key);
-      await createBinding({
+      // Token + identity now lives locally.  Tell HARTOS the user has a
+      // new channel binding so the agent + inbox surfaces light up.
+      // Same contract as the manual form (handleConnect): the server wants
+      // channel_type, and the credential under the channel's own setup
+      // field, not under 'access_token'.
+      const credField = (selectedChannel.setup_fields || []).find((f) => !f.auto);
+      const res = await createBinding({
         channel_type: selectedChannel.key,
         access_token: token.access_token,
-        scope: token.scope,
+        ...(credField ? { [credField.key]: token.access_token } : {}),
+        metadata: { scope: token.scope, auth_method: 'oauth' },
+        // We do NOT send refresh_token to the server — it stays on
+        // device.  HARTOS receives just the access token, which the
+        // app refreshes locally and re-syncs as needed.
       });
+      // createBinding answers an error envelope instead of throwing: say so
+      // rather than announcing "Connected" for a binding that was not saved.
+      if (!res || !res.success) {
+        Alert.alert('Error', (res && res.error) || 'Could not save the connection. Please try again.');
+        return;
+      }
+      await fetchBindings();
       Alert.alert(
         'Connected',
         `${selectedChannel.name || selectedChannel.key} authorized successfully.`,
         [{ text: 'OK', onPress: () => navigation.goBack() }],
       );
     } catch (err) {
+      console.warn('[ChannelSetupScreen] In-app OAuth failed:', err?.message || err);
       Alert.alert(
         'Authorization Failed',
         err?.message || 'The provider did not authorize the connection.',
@@ -129,8 +161,9 @@ const ChannelSetupScreen = () => {
     } finally {
       setConnecting(false);
     }
-  }, [selectedChannel, navigation, createBinding]);
+  }, [selectedChannel, navigation, createBinding, fetchBindings]);
 
+  // Cleanup the OAuth listener if the user backs out mid-flow.
   useEffect(() => () => {
     if (oauthSubRef.current) oauthSubRef.current.remove?.();
   }, []);
@@ -153,7 +186,8 @@ const ChannelSetupScreen = () => {
       } else {
         Alert.alert('Error', res.error || 'Failed to connect channel. Please try again.');
       }
-    } catch (e) {
+    } catch (err) {
+      console.warn('[ChannelSetupScreen] Channel bind failed:', err);
       Alert.alert('Error', 'Failed to connect channel. Please try again.');
     } finally {
       setConnecting(false);
@@ -299,12 +333,14 @@ const ChannelSetupScreen = () => {
             </View>
 
             {/* Auth-method-specific form */}
-            {authMethod === 'oauth2' ? (
+            {isOAuthAuth(authMethod) ? (
+              /* #464 — OAuth click-through.  No more manual client_id
+                 prompts; one tap → provider authorization page → done. */
               <View style={styles.formSection}>
                 <Text style={styles.formLabel}>One-Tap Connect</Text>
                 <Text style={styles.formHelpText}>
                   You&apos;ll be taken to {selectedChannel.name || selectedChannel.key}
-                  &nbsp;to authorize Nunba. Tap Authorize there and we&apos;ll
+                  &nbsp;to authorize Hevolve.  Tap Authorize there and we&apos;ll
                   finish the connection automatically.
                 </Text>
                 <TouchableOpacity
@@ -312,6 +348,7 @@ const ChannelSetupScreen = () => {
                   onPress={handleOAuthConnect}
                   activeOpacity={0.7}
                   disabled={connecting}
+                  testID="channel_oauth_connect_button"
                 >
                   {connecting ? (
                     <ActivityIndicator size="small" color="#FFF" />
@@ -325,7 +362,7 @@ const ChannelSetupScreen = () => {
                   </Text>
                 </TouchableOpacity>
                 <Text style={styles.formHelpText}>
-                  Nunba never sees your password — only the access token
+                  Hevolve never sees your password — only the access token
                   the provider grants.
                 </Text>
               </View>
@@ -341,7 +378,6 @@ const ChannelSetupScreen = () => {
                     navigation.navigate('QRScanner', {
                       channel: selectedChannel.key,
                       channelName: selectedChannel.name || selectedChannel.key,
-                      isGatewayQr: authMethod === 'gateway_qr',
                     })
                   }
                   activeOpacity={0.7}
@@ -371,7 +407,34 @@ const ChannelSetupScreen = () => {
                 <Text style={styles.formHelpText}>
                   Enter your {selectedChannel.name || selectedChannel.key} API key or bot token.
                 </Text>
-                {renderGenericFields(setupFields)}
+                <TextInput
+                  style={styles.textInput}
+                  placeholder="Paste your API key here"
+                  placeholderTextColor="#555"
+                  secureTextEntry
+                  value={formValues.api_key || ''}
+                  onChangeText={(val) => setField('api_key', val)}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                {setupFields.map((field) => (
+                  <View key={field.key || field.name} style={styles.fieldRow}>
+                    <Text style={styles.fieldLabel}>{field.label || field.name}</Text>
+                    <TextInput
+                      style={styles.textInput}
+                      placeholder={field.placeholder || ''}
+                      placeholderTextColor="#555"
+                      secureTextEntry={field.secret || false}
+                      value={formValues[field.key || field.name] || ''}
+                      onChangeText={(val) => setField(field.key || field.name, val)}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                    />
+                    {field.help ? (
+                      <Text style={styles.fieldHelp}>{field.help}</Text>
+                    ) : null}
+                  </View>
+                ))}
               </View>
             ) : (
               /* Generic form for other auth methods */
@@ -383,9 +446,10 @@ const ChannelSetupScreen = () => {
 
             {/* Connect button — hidden for QR unless manual setup is
                 expanded (QR's own scan button covers the default path),
-                and always hidden for OAuth (has its own "Connect with X"
-                button). */}
-            {(!isQrAuth(authMethod) || showManualSetup) && authMethod !== 'oauth2' ? (
+                AND always hidden for OAuth (#464 has its own "Connect
+                with X" button). */}
+            {(!isQrAuth(authMethod) || showManualSetup) &&
+              !isOAuthAuth(authMethod) ? (
               <TouchableOpacity
                 style={[styles.connectBtn, connecting && styles.connectBtnDisabled]}
                 onPress={handleConnect}

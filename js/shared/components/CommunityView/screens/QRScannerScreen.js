@@ -299,7 +299,11 @@ const WhatsAppGatewayPair = ({ channelName, navigation }) => {
 const QRScannerScreen = () => {
   const navigation = useNavigation();
   const route = useRoute();
-  const { channel, channelName, isGatewayQr } = route.params || {};
+  const { channel, channelName } = route.params || {};
+  // ChannelSetupScreen is vendored verbatim from Android, which does not
+  // pass isGatewayQr. WhatsApp is the only gateway_qr channel (HARTOS
+  // _start_gateway_qr_pair_push), so the channel key decides it here.
+  const isGatewayQr = route.params?.isGatewayQr ?? channel === 'whatsapp';
 
   const verifyPairCode = useChannelStore((s) => s.verifyPairCode);
   const fetchBindings = useChannelStore((s) => s.fetchBindings);
