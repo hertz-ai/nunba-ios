@@ -32,7 +32,7 @@ try {
 }
 const INSTA = themeColors.gradientInstagram;
 import useLocationPing from '../../../hooks/useLocationPing';
-import { encountersApi, authApi } from '../../../services/socialApi';
+import { encountersApi, authApi, conversationsApi } from '../../../services/socialApi';
 import ProximityBanner from '../components/Encounters/ProximityBanner';
 import ProximityMatchCard from '../components/Encounters/ProximityMatchCard';
 import MissedConnectionCard from '../components/Encounters/MissedConnectionCard';
@@ -267,10 +267,35 @@ const EncountersScreen = () => {
     setIcebreakerMatch({ ...match, kind: 'ble' });
   }, []);
 
-  const handleBreakTheIce = useCallback((match, name) => {
+  const handleBreakTheIce = useCallback((match, name, otherId) => {
     if (!match?.id) return;
-    setIcebreakerMatch({ ...match, kind: 'proximity', peerName: name || undefined });
+    setIcebreakerMatch({
+      ...match, kind: 'proximity', peerName: name || undefined, peerId: otherId || null,
+    });
   }, []);
+
+  // Main's Start Chat, kept for a backend that has no GPS icebreakers yet
+  // (it answers the draft 404): a plain DM with the other person.  The
+  // server dedups (kind='dm', members), so tapping again reopens the thread.
+  const handleIcebreakerUnavailable = useCallback(
+    async (match) => {
+      setIcebreakerMatch(null);
+      if (!match?.peerId) {
+        Alert.alert("Couldn't start chat", 'Please try again in a moment.');
+        return;
+      }
+      const res = await conversationsApi
+        .create({ kind: 'dm', member_ids: [match.peerId] })
+        .catch((e) => ({ success: false, error: e.message }));
+      const convId = res?.data?.id || res?.data?.conversation_id;
+      if (res?.success && convId) {
+        navigation.navigate('DirectChat', { conversation_id: convId, name: match.peerName });
+      } else {
+        Alert.alert("Couldn't start chat", res?.error || 'Please try again.');
+      }
+    },
+    [navigation],
+  );
 
   const openIcebreakerChat = useCallback(
     (convId, name) => {
@@ -663,7 +688,16 @@ const EncountersScreen = () => {
           <Ionicons name="arrow-back" size={24} color="#FFF" />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Encounters</Text>
-        <TouchableOpacity accessibilityRole="button" accessibilityLabel="Privacy settings" testID="encounters-privacy" onPress={() => navigation.navigate("PrivacySettings")}><Text style={{color: "#FFF"}}>Privacy</Text></TouchableOpacity>
+        {/* Same 32 px as the back button, so the title stays centred. */}
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Privacy settings"
+          testID="encounters-privacy"
+          onPress={() => navigation.navigate('PrivacySettings')}
+          style={styles.headerAction}
+        >
+          <Ionicons name="shield-checkmark-outline" size={24} color="#FFF" />
+        </TouchableOpacity>
       </View>
       {/* BLE consent panel — RN parity for the web SPA's
           DiscoverableTogglePanel (commit 5a705452 / F1 GREENLIT).
@@ -727,6 +761,7 @@ const EncountersScreen = () => {
         onClose={handleIcebreakerClose}
         onSent={handleIcebreakerSent}
         onOpenChat={handleIcebreakerOpenChat}
+        onUnavailable={handleIcebreakerUnavailable}
       />
     </SafeAreaView>
   );
@@ -753,8 +788,8 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     textAlign: 'center',
   },
-  headerSpacer: {
-    width: 32,
+  headerAction: {
+    padding: 4,
   },
   tabBar: {
     flexDirection: 'row',
