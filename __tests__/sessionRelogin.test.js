@@ -8,9 +8,9 @@ jest.mock('react-native', () => ({
 }));
 jest.mock('react-native-responsive-screen', () => ({widthPercentageToDP: () => 10, heightPercentageToDP: () => 10}));
 jest.mock('i18next', () => ({t: x => x}));
-jest.mock('../js/shared/services/signupApi', () => ({sendLoginOtp: jest.fn(), verifyOtp: jest.fn(), isVerifySuccess: jest.fn(), linkHevolveAccount: jest.fn()}));
-const {sendLoginOtp} = require('../js/shared/services/signupApi');
-const Screen = require('../js/shared/components/SignUp/OtpVerification').default;
+jest.mock('../js/ios/services/signupApi', () => ({sendLoginOtp: jest.fn(), verifyOtp: jest.fn(), isVerifySuccess: jest.fn()}));
+const {sendLoginOtp} = require('../js/ios/services/signupApi');
+const Screen = require('../js/ios/screens/OtpVerification').default;
 let root;
 beforeEach(() => jest.clearAllMocks());
 afterEach(async () => {if (root) await act(async () => root.unmount());});

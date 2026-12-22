@@ -1,9 +1,10 @@
-// Cross-platform community-feed service for the iOS port.
+// iOS-only community-feed service (js/ios: not vendored from Android).
 //
 // On Android these are native methods in OnboardingModule (getAllPosts /
 // deletePost) that hit a plain Retrofit client (no auth interceptor) against
 // BuildConfig.base_url_db and emit each post to JS as an 'AddPostKey' event.
-// iOS has no native counterpart, so the same HTTP calls live here. Contract
+// iOS has no native counterpart yet, so the same HTTP calls live here until
+// those methods are ported to the Swift OnboardingModule. Contract
 // extracted from ~/AndroidStudioProjects/camera_branch_hevolve:
 //   - api/GetAllPostsAPI.java        POST get-posts?page_number&num_rows&user_id -> AddPostResponse[]
 //   - api/DeleteReportPostAPI.java   POST delete_post/{postid}?reason

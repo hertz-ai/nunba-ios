@@ -17,7 +17,7 @@ import {
 } from 'react-native-responsive-screen';
 import i18next from 'i18next';
 
-import { verifyOtp, isVerifySuccess, linkHevolveAccount, sendLoginOtp } from '../../services/signupApi';
+import { verifyOtp, isVerifySuccess, sendLoginOtp } from '../services/signupApi';
 
 const { OnboardingModule } = NativeModules;
 
@@ -37,7 +37,7 @@ const OtpVerification = ({ navigation, route, rootNavigation }) => {
   const [otp, setOtp] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // Session-expiry re-login (App.tsx's 'SessionExpired' handler) reuses this
+  // Session-expiry re-login (App.tsx's re-login handler) reuses this
   // same screen as a plain top-level route — no rootNavigation prop, no
   // signup account to create. Verifying just refreshes the token in place.
   const isRelogin = params.mode === 'relogin';
@@ -89,13 +89,8 @@ const OtpVerification = ({ navigation, route, rootNavigation }) => {
         // === 'email'), the server's own varify_otp response has been
         // observed echoing the verification identifier (the email) back
         // in its `phone_number` field. Blindly trusting res.phone_number
-        // then persists the EMAIL into the phone slot, which silently
-        // corrupts every downstream link-hevolve call (phone_number sent
-        // as an email string) and is what produced the "Invalid or
-        // expired token" failures on channel binding — the auto-refresh
-        // path (ensureFreshHartosToken) re-derives phone from this same
-        // stored value, so a bad phone here breaks refresh indefinitely,
-        // not just once. params.identifier is the phone the user actually
+        // then persists the EMAIL into the phone slot, and re-login sends
+        // its OTP to that stored value. params.identifier is the phone the user actually
         // typed on the previous screen and is never email-shaped, so it's
         // the trustworthy fallback — and now the preferred value whenever
         // the server's response looks like an email rather than a phone.
@@ -107,10 +102,11 @@ const OtpVerification = ({ navigation, route, rootNavigation }) => {
 
         // Persist what we got back, mirroring the Android Activity: token is
         // the Bearer for every future call; user_id marks the account as
-        // logged in; name/email/phone keep the profile in sync.
+        // logged in; name/email/phone keep the profile in sync. The email
+        // stored here is what OnboardingModule.getAccountEmail answers, as
+        // Android's LOGGED_IN_EMAIL (socialAuth.js sends it to link-hevolve).
         if (typeof OnboardingModule?.setAccessToken === 'function' && res.access_token) {
           await OnboardingModule.setAccessToken(res.access_token);
-          if (OnboardingModule.setHartosToken) await OnboardingModule.setHartosToken('');
         }
         if (typeof OnboardingModule?.setUser_id === 'function' && res.user_id != null) {
           await OnboardingModule.setUser_id(String(res.user_id));
@@ -122,35 +118,14 @@ const OtpVerification = ({ navigation, route, rootNavigation }) => {
             phone,
           );
         }
-        // Bridge into a HARTOS-native token for /api/social/* calls. Best
-        // effort — if this fails, socialApi.js's existing 401 handling
-        // (SessionExpired) is the fallback, same as before this bridge
-        // existed, so a failure here shouldn't block sign-in.
-        const email = res.email_address ?? params.email ?? '';
-        let socialConnected = false;
-        if (res.user_id != null && email) {
-          try {
-            const linked = await linkHevolveAccount({
-              hevolveUserId: res.user_id,
-              accessToken: res.access_token,
-              phoneNumber: phone,
-              name: res.name ?? params.name ?? '',
-              email,
-            });
-            if (linked?.token && typeof OnboardingModule?.setHartosToken === 'function') {
-              await OnboardingModule.setHartosToken(linked.token);
-              socialConnected = true;
-            }
-          } catch (e) {
-            // Non-fatal — see comment above.
-          }
-        }
-        // Lets socialApi.js's 'SessionExpired' debounce clear so a later
-        // token expiry can trigger re-login again.
+        // The social login (services/socialAuth.js, shared with Android) is
+        // bound to the account token, so the new token starts a fresh
+        // exchange on the next social call; App.tsx's re-login handler
+        // re-arms on this event.
         try { DeviceEventEmitter.emit('authChanged'); } catch (_) {}
         const goToApp = () => {
           if (isRelogin) {
-            // Registered as a top-level App.tsx route (see 'SessionExpired'
+            // Registered as a top-level App.tsx route (see the re-login
             // handler) — this screen's own `navigation` IS the shared stack,
             // so just return to whatever screen 401'd instead of resetting.
             if (navigation?.canGoBack?.()) {
@@ -175,7 +150,7 @@ const OtpVerification = ({ navigation, route, rootNavigation }) => {
         };
         Alert.alert(
           'Verified',
-          `${isRelogin ? 'You are signed back in.' : 'You are signed up.'}${socialConnected ? '' : '\nSocial connection is unavailable. Please try again from Encounters.'}`,
+          isRelogin ? 'You are signed back in.' : 'You are signed up.',
           [{ text: 'OK', onPress: goToApp }],
         );
       } else {

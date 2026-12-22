@@ -43,8 +43,7 @@ import {
   createNavigationContainerRef,
 } from '@react-navigation/native';
 import {createNativeStackNavigator} from '@react-navigation/native-stack';
-import {sendLoginOtp, isCompleteSession} from './js/shared/services/signupApi';
-import {ensureFreshHartosToken} from './js/shared/services/socialApi';
+import {sendLoginOtp, isCompleteSession} from './js/ios/services/signupApi';
 import deepLinkService from './js/shared/services/deepLinkService';
 
 // ─── Vendored screens (all from js/shared/components/CommunityView/screens) ──
@@ -150,10 +149,10 @@ const InstitutionSignupScreen     = lazy(() => import('./js/shared/components/Co
 // Auth flow screens (Phase 4 — initial route when no token)
 const SignUpCombined              = lazy(() => import('./js/shared/components/SignUp/SignUpCombined'));
 // Reused (mode: 'relogin') as a top-level route when a stored access_token
-// has expired — see the 'SessionExpired' handler below. Registered here
+// has expired — see the re-login handler below. Registered here
 // (rather than only inside SignUpCombined's independent nav tree) so it
 // can navigate.goBack() to whatever screen actually hit the 401.
-const OtpVerification              = lazy(() => import('./js/shared/components/SignUp/OtpVerification'));
+const OtpVerification              = lazy(() => import('./js/ios/screens/OtpVerification'));
 
 // ─── Type-safe route param map ───────────────────────────────────
 
@@ -466,32 +465,29 @@ function App(): React.JSX.Element {
     deepLinkService.setAuthenticated(isAuthed);
   }, [isAuthed]);
 
-  // Global session-expiry handler. socialApi.js emits 'SessionExpired' the
-  // first time any authenticated call gets the backend's 401 "Invalid or
-  // expired token" (the Keychain access_token aged out).
-  //
-  // 2026-07-13 — the actual Hevolve-refresh + HARTOS-relink dance now lives
-  // in socialApi.js's ensureFreshHartosToken(), shared with _authedFetch's
-  // own retry-after-401 path (every /api/social/*, /api/coding/*, etc. call
-  // silently retries once through the SAME refresh before this handler even
-  // fires for most cases). This listener stays as the fallback for the
-  // rarer case that needs full user interaction — a stale account with no
-  // refreshable Hevolve token — where a fresh OTP is unavoidable.
-  //
-  // Note: previously this handler treated a successful Hevolve-token
-  // refresh as "silent success" even if the followup HARTOS re-link failed,
-  // which could leave a stale HARTOS token in place while suppressing the
-  // OTP fallback. ensureFreshHartosToken() requires BOTH steps to actually
-  // succeed before reporting success, closing that gap.
+  // Global session-expiry handler. The vendored services/apiFailure.js (the
+  // one failure reporter, shared with Android) emits 'ApiError' for every
+  // failed call. A 401 that reaches it already went through socialAuth.js's
+  // Hevolve -> HARTOS exchange (and a desktop's 401 was replayed on the
+  // cloud), so it means the account token itself has expired and only a
+  // fresh login OTP helps. Android answers the same event with the banner's
+  // "Sign in" (OnboardingModule.openLogin -> LoginActivity); iOS does not
+  // mount that banner, so this shell opens the OTP re-login screen instead.
   useEffect(() => {
     let handling = false;
-    const sub = DeviceEventEmitter.addListener('SessionExpired', async () => {
-      if (handling) return;
+    let lastHandledAt = 0;
+    const authChangedSub = DeviceEventEmitter.addListener('authChanged', () => {
+      lastHandledAt = 0;
+    });
+    const sub = DeviceEventEmitter.addListener('ApiError', async (payload: any) => {
+      if (payload?.status !== 401) return;
+      // A burst of parallel 401s (several screens' GETs at once) starts one
+      // re-login; 'authChanged' (a fresh token) re-arms it at once.
+      const now = Date.now();
+      if (handling || now - lastHandledAt < 10000) return;
       handling = true;
+      lastHandledAt = now;
       try {
-        const fresh = await ensureFreshHartosToken();
-        if (fresh) return; // silent success — no OTP, no navigation
-
         const m = NativeModules.OnboardingModule;
         const [, email, phone] =
           typeof m?.getStudentNameAndEmail === 'function'
@@ -517,13 +513,16 @@ function App(): React.JSX.Element {
           });
         }
       } catch (_) {
-        // Best-effort — the same 401 will just fire 'SessionExpired' again
+        // Best-effort — the same 401 will just fire 'ApiError' again
         // on the user's next action.
       } finally {
         handling = false;
       }
     });
-    return () => sub.remove();
+    return () => {
+      sub.remove();
+      authChangedSub.remove();
+    };
   }, []);
 
   if (!authReady) {

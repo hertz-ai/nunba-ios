@@ -34,12 +34,6 @@ final class OnboardingModule: NSObject {
 
   static let userIdDefaultsKey = "com.hertzai.nunbacompanion.userId"
   static let accessTokenKeychainAccount = "com.hertzai.nunbacompanion.accessToken"
-  // Separate credential for HARTOS's /api/social/* layer — bridged from the
-  // Hevolve identity via POST /api/social/auth/link-hevolve. Kept in its own
-  // Keychain slot rather than overwriting accessToken because the two tokens
-  // authenticate against unrelated backends (Hevolve_Database vs HARTOS) and
-  // have independent lifetimes.
-  static let hartosTokenKeychainAccount = "com.hertzai.nunbacompanion.hartosToken"
   static let pageStateDefaultsKey = "com.hertzai.nunbacompanion.pageState"
   static let studentNameDefaultsKey = "com.hertzai.nunbacompanion.studentName"
   static let studentEmailDefaultsKey = "com.hertzai.nunbacompanion.studentEmail"
@@ -123,39 +117,17 @@ final class OnboardingModule: NSObject {
     resolve(["stored": true])
   }
 
-  // MARK: — HARTOS token (Keychain-backed, separate from accessToken)
+  // MARK: — Account email
 
-  @objc(getHartosToken:)
-  func getHartosToken(_ callback: @escaping RCTResponseSenderBlock) {
-    let token = Self.readHartosToken() ?? ""
-    callback([token])
-  }
-
-  static func readHartosToken() -> String? {
-    KeychainStore.readString(account: hartosTokenKeychainAccount)
-  }
-
-  @discardableResult
-  static func writeHartosToken(_ token: String?) -> Bool {
-    KeychainStore.writeString(token, account: hartosTokenKeychainAccount,
-                              accessible: .deviceOnly)
-  }
-
-  /// Persist the HARTOS bridge token from JS, minted by
-  /// POST /api/social/auth/link-hevolve right after OTP verify succeeds
-  /// (and again from the silent-refresh path on SessionExpired).
-  @objc(setHartosToken:resolver:rejecter:)
-  func setHartosToken(
-    _ token: String,
-    resolver resolve: @escaping RCTPromiseResolveBlock,
-    rejecter reject: @escaping RCTPromiseRejectBlock
-  ) {
-    let ok = Self.writeHartosToken(token.isEmpty ? nil : token)
-    if ok {
-      resolve(["stored": true])
-    } else {
-      reject("KEYCHAIN_WRITE_FAILED", "Could not persist HARTOS token", nil)
-    }
+  /// The verified account email, as Android's getAccountEmail answers
+  /// LOGGED_IN_EMAIL: the vendored services/socialAuth.js sends it with the
+  /// account token to /api/social/auth/link-hevolve for the HARTOS social
+  /// token (kept in memory there, never stored). The OTP screen stores the
+  /// email varify_otp returned through createStudentNameAndEmail. "" when
+  /// none is stored, as on Android.
+  @objc(getAccountEmail:)
+  func getAccountEmail(_ callback: @escaping RCTResponseSenderBlock) {
+    callback([UserDefaults.standard.string(forKey: Self.studentEmailDefaultsKey) ?? ""])
   }
 
   // MARK: — WAMP publish bridge
