@@ -2,8 +2,8 @@
   "$schema": "./SHARED_JS_MANIFEST.schema.json",
   "description": "Source-of-truth list of JS files vendored from Hevolve_React_Native into Nunba-Companion-iOS. Read by scripts/sync-from-android.sh. Each entry maps a source path (relative to the Android repo root) to a destination path (relative to js/shared/). Files are copied verbatim — destinations should NEVER be hand-edited.",
   "android_repo_path": "../Hevolve_React_Native",
-  "synced_at": "2026-06-03T18:35:00.000Z",
-  "synced_from_commit": "Hevolve_RN HEAD — #390 BottomNavBridge ack handshake (CommunityView.js now calls NativeModules.BottomNavBridge.ackNavigateTo() after navigation completes, terminating the Android native retry loop deterministically; safe no-op on iOS via optional chain since the module is Android-only). Bundled with this sync: Round-3 polish (composer placeholder, STORIES uppercase, PressableScale tiles, You pill, profile avatar initials), B5 empty-state sweep (Achievements / Resonance / Regions presets), video disk cache + media perf pass (v5 + MediaCacheManager with RNFetchBlob.fs.stat verification), holistic perf pass (image+API cache, boot defer, Post memo, Stories prefetch), Chat History flicker fix, FeatureNavStrip tile-tap-during-load race fix, FCM data push → notificationStore bridge, Channels surface entry in AllFeatures.",
+  "synced_at": "2026-12-22T00:00:00.000Z",
+  "synced_from_commit": "Hevolve_React_Native main 50cf476b via `yarn sync`. Not RN main, on purpose: from open RN #189 head 5f5404d0 (Break the ice): Encounters/BleMatchCard.js, IcebreakerDraftSheet.js, ProximityMatchCard.js, screens/EncountersScreen.js, router/home.routes.js, and services/socialApi.js (#189's copy plus the iOS-only WhatsApp gateway endpoints); from open RN #196 head 3a151925: services/apiCache.js, screens/AllFeaturesScreen.js. iOS-only edits still owed upstream: channelStore.js + screens/QRScannerScreen.js (WhatsApp gateway pairing), Encounters/DiscoverableTogglePanel.js (consent_pending/consent_denied text), screens/PrivacySettingsScreen.js (RN #190 copy with iOS desktop wording, until the iOS desktop rule follows #190), SignUp/PhoneEmailandName.js, SignUp/SignUpCombined.js, feed/index.js, FeedHeader/AddPost/addPost.js (call the js/ios stand-ins until OnboardingModule.signUp, getAllPosts, deletePost and sendRequestToAddPost are ported to Swift). components/CustomMarker.js and components/map.js have no RN source (RN keeps them under components/SignUp/).",
   "groups": [
     {
       "name": "stores",
@@ -86,7 +86,6 @@
         "audioApi.js",
         "channelConversationService.js",
         "chatApi.js",
-        "computePolicy.js",
         "currentUser.js",
         "deepLinkService.js",
         "deviceApi.js",

@@ -100,7 +100,13 @@ const confirmIcebreakerResponse = (result) => {
   return result.data || {};
 };
 
-const IcebreakerDraftSheet = ({ open, match, viewer, onClose, onSent, onOpenChat }) => {
+// A backend without GPS icebreakers (HARTOS main before #147) looks the id
+// up as a BLE match and answers 404 "BLE match <id> not found".
+const isMatchNotFound = (message) => /not found/i.test(String(message || ''));
+
+const IcebreakerDraftSheet = ({
+  open, match, viewer, onClose, onSent, onOpenChat, onUnavailable,
+}) => {
   const [state, setState] = useState(STATE.LOADING);
   const [drafts, setDrafts] = useState([]); // [primary, alt1, alt2]
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -113,6 +119,8 @@ const IcebreakerDraftSheet = ({ open, match, viewer, onClose, onSent, onOpenChat
   // the draft request.
   const onOpenChatRef = useRef(onOpenChat);
   onOpenChatRef.current = onOpenChat;
+  const onUnavailableRef = useRef(onUnavailable);
+  onUnavailableRef.current = onUnavailable;
 
   useEffect(
     () => () => {
@@ -162,6 +170,13 @@ const IcebreakerDraftSheet = ({ open, match, viewer, onClose, onSent, onOpenChat
       } catch (e) {
         if (cancelled || !mounted.current) return;
         const msg = e?.message || 'Failed to load draft';
+        // A GPS match this backend cannot draft for: the caller falls back
+        // to the plain chat it had before Break the ice.
+        if (match.kind === 'proximity' && isMatchNotFound(msg)
+            && typeof onUnavailableRef.current === 'function') {
+          onUnavailableRef.current(match);
+          return;
+        }
         setError(msg.includes('403') || msg.includes('cloud_capability')
           ? 'Cloud drafting is consent-gated. Grant cloud_capability in Privacy settings.'
           : `Couldn't load draft: ${msg}`);
