@@ -130,6 +130,29 @@ final class OnboardingModuleTests: XCTestCase {
     wait(for: [exp], timeout: 1.0)
   }
 
+  // MARK: — getAccountEmail (services/socialAuth.js sends it to link-hevolve)
+
+  func test_getAccountEmail_returnsTheEmailTheOtpScreenStored() {
+    module.createStudentNameAndEmail("Demo", email: "demo@example.test", phone: "9000000000")
+    defer { module.createStudentNameAndEmail("", email: "", phone: "") }
+    let exp = expectation(description: "callback fires")
+    module.getAccountEmail { args in
+      XCTAssertEqual((args ?? [])[0] as? String, "demo@example.test")
+      exp.fulfill()
+    }
+    wait(for: [exp], timeout: 1.0)
+  }
+
+  func test_getAccountEmail_isEmptyWhenNoneStored() {
+    module.createStudentNameAndEmail("", email: "", phone: "")
+    let exp = expectation(description: "callback fires")
+    module.getAccountEmail { args in
+      XCTAssertEqual((args ?? [])[0] as? String, "")
+      exp.fulfill()
+    }
+    wait(for: [exp], timeout: 1.0)
+  }
+
   // MARK: — publishToWamp
 
   func test_publishToWamp_emptyTopicResolvesPublishedFalse() {
