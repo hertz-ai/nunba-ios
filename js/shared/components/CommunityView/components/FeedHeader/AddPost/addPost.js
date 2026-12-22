@@ -19,7 +19,7 @@ import { launchImageLibrary } from 'react-native-image-picker';
 import useThemeStore from '../../../../../colorThemeZustand';
 import { hapticLight } from '../../../../../services/haptics';
 import { colors } from '../../../../../theme/colors';
-import { createCommunityPost } from '../../../../../services/communityFeedApi';
+import { createCommunityPost } from '../../../../../../ios/services/communityFeedApi';
 
 const { ActivityStarterModule, OnboardingModule } = NativeModules;
 

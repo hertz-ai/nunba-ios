@@ -86,7 +86,6 @@
         "audioApi.js",
         "channelConversationService.js",
         "chatApi.js",
-        "communityFeedApi.js",
         "computePolicy.js",
         "currentUser.js",
         "deepLinkService.js",
@@ -106,11 +105,14 @@
         "peerLinkService.js",
         "PocketTTSService.js",
         "realtimeService.js",
-        "signupApi.js",
         "socialApi.js",
         "TTSCapabilityProbe.js",
         "vaultApi.js",
-        "visionApi.js"
+        "visionApi.js",
+        "apiErrorMessages.js",
+        "apiFailure.js",
+        "httpJson.js",
+        "socialAuth.js"
       ]
     },
     {
@@ -381,7 +383,6 @@
         "SignUp/Grade.js",
         "SignUp/Home.js",
         "SignUp/map.js",
-        "SignUp/OtpVerification.js",
         "SignUp/PhoneEmailandName.js",
         "SignUp/SignUpCombined.js",
         "SignUp/simple.js",

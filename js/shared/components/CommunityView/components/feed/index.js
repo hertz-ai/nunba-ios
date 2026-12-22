@@ -5,7 +5,7 @@ import FeedHeader from '../FeedHeader';
 import useThemeStore from '../../../../colorThemeZustand';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { getCommunityPosts, deleteCommunityPost } from '../../../../services/communityFeedApi';
+import { getCommunityPosts, deleteCommunityPost } from '../../../../../ios/services/communityFeedApi';
 import {
   widthPercentageToDP as wp,
   heightPercentageToDP as hp,

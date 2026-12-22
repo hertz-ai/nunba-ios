@@ -1,9 +1,9 @@
-// Cross-platform signup + OTP service for the iOS port.
+// iOS-only signup + OTP service (js/ios: not vendored from Android).
 //
-// On Android these two calls live in native Java (SignLoginApi Retrofit,
+// On Android these calls live in native Java (SignLoginApi Retrofit,
 // driven by OnboardingModule.signUp + the SignUpOTPVerification Activity).
-// There is no native equivalent on iOS, so the flow is implemented here as
-// plain HTTP and is shared by both platforms. Contract extracted from
+// iOS has no native equivalent yet, so the same HTTP calls live here until
+// OnboardingModule.signUp and an OTP screen are ported natively. Contract extracted from
 // ~/AndroidStudioProjects/camera_branch_hevolve:
 //   - api/SignLoginApi.java                 (endpoints)
 //   - views/OnboardingModule.java signUp()  (register_student body)
@@ -11,7 +11,6 @@
 //   - models/gson/OtpResponse.java           (verify response)
 //   - android/app/build.gradle               (base_url_SignLogin)
 import axios from 'axios';
-import { NativeModules } from 'react-native';
 
 // = BuildConfig.base_url_SignLogin on Android. The signup/verify endpoints
 // are pre-auth (no Bearer); the access_token is what verify returns.
@@ -100,43 +99,4 @@ export async function refreshAccessToken(userId) {
 export async function sendLoginOtp(identifier) {
   const { data } = await client.post('login', { phone_number: identifier });
   return data || {};
-}
-
-// Exchange the authenticated Hevolve account for a HARTOS token. Only the
-// configured HTTPS cloud may receive the Hevolve credential.
-export async function linkHevolveAccount({ hevolveUserId, phoneNumber, name, email, accessToken }) {
-  const endpointResolver = require('./endpointResolver').default;
-  const base = await endpointResolver.getApiBaseUrl();
-  if (base !== 'https://azurekong.hertzai.com') {
-    throw new Error('Social account linking requires the configured HTTPS cloud.');
-  }
-  const token = accessToken || await new Promise(resolve => {
-    const getToken = NativeModules.OnboardingModule?.getAccessToken;
-    if (typeof getToken !== 'function') return resolve(null);
-    getToken(resolve);
-  });
-  if (!token || !email) throw new Error('Sign in again to connect your social account.');
-  const body = omitEmpty({
-    hevolve_user_id: hevolveUserId,
-    phone_number: phoneNumber && !String(phoneNumber).includes('@') ? phoneNumber : undefined,
-    name,
-    email,
-  });
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10000);
-  try {
-    const response = await fetch(`${base}/api/social/auth/link-hevolve`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    const json = await response.json().catch(() => null);
-    if (!response.ok || !json?.success || !json?.data?.token) {
-      throw new Error(typeof json?.error === 'string' ? json.error : `Social login failed (${response.status})`);
-    }
-    return json.data;
-  } finally {
-    clearTimeout(timer);
-  }
 }

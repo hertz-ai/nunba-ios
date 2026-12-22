@@ -1,61 +1,14 @@
-import { NativeModules, DeviceEventEmitter } from 'react-native';
+import { fetchSocialAuthenticated } from './socialAuth';
+import { NativeModules } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import endpointResolver from './endpointResolver';
 import apiCache from './apiCache';
-import { linkHevolveAccount } from './signupApi';
+import { TRANSPORT_ERROR_STATUS } from './apiErrorMessages';
+import { getAccessToken, getUserId, getAuthHeaders } from './apiHelpers';
+import { safeJson } from './httpJson';
 
-// Surface server errors so screens don't silently render empty.
-// HARTOS returning 500 on /communities or /posts was previously invisible
-// to the user — the screen just looked blank.  Emit a DeviceEvent so
-// the global ApiErrorBanner can toast the user, AND on 5xx invalidate
-// the endpoint resolver cache so the very next request re-probes the
-// priority chain (local PeerLink peer → LAN peer → regional → cloud).
-// Without that, a sick central kept getting hit for the full 30 s
-// cache TTL even when a local Nunba node was reachable.
-// 401 means the Keychain access_token expired (the server has no
-// refresh_token redemption endpoint, confirmed live — the only way back
-// is a fresh login OTP). App.tsx's 'SessionExpired' listener sends that
-// OTP and drops the user on the verify screen. Debounce so a burst of
-// parallel 401s (e.g. several screens' GETs firing at once) only kicks
-// off one re-login round-trip; 'authChanged' (fired after a fresh token
-// is set) clears the debounce so a later expiry can trigger it again.
-let _sessionExpiredEmittedAt = 0;
-const SESSION_EXPIRED_DEBOUNCE_MS = 10000;
-DeviceEventEmitter.addListener('authChanged', () => {
-  _sessionExpiredEmittedAt = 0;
-  endpointResolver.invalidateCache?.();
-  apiCache.bustAll?.();
-});
-
-// The cloud HARTOS behind Kong: the only host that verifies the account's
-// HARTOS token, and the only one whose 401 means the login has expired.
-const CLOUD_ORIGIN = 'https://azurekong.hertzai.com';
-const _isCloudUrl = (url) => typeof url === 'string' && url.startsWith(`${CLOUD_ORIGIN}/`);
-
-const _emitApiError = (path, status, method, url) => {
-  try {
-    DeviceEventEmitter.emit('ApiError', { path, status, method });
-  } catch (_) {}
-  // A 401 from the selected desktop means the desktop has not allowed this
-  // phone; signing in again cannot fix that, so only a cloud 401 re-logs in.
-  if (status === 401 && _isCloudUrl(url)) {
-    const now = Date.now();
-    if (now - _sessionExpiredEmittedAt > SESSION_EXPIRED_DEBOUNCE_MS) {
-      _sessionExpiredEmittedAt = now;
-      try { DeviceEventEmitter.emit('SessionExpired', { path }); } catch (_) {}
-    }
-  }
-  // 5xx and 0 (network) are server-side / transport faults — fall over
-  // to the next peer in the priority chain.  4xx (auth, validation) is
-  // the caller's responsibility — keep the current endpoint since
-  // retrying a different peer won't help.
-  if (status >= 500 || status === 0) {
-    try { endpointResolver.invalidateCache(); } catch (_) {}
-  }
-};
-const _safeJson = async (response) => {
-  try { return await response.json(); } catch (_) { return null; }
-};
+// Banner + peer failover on a failed call: the one copy, shared with deviceApi.
+import { reportFailure as _reportFailure } from './apiFailure';
 
 // #263 — Deploy-mode-aware base URL resolution.
 //
@@ -77,6 +30,15 @@ const _safeJson = async (response) => {
 // endpointResolver through those too once their server side gains
 // per-deploy-mode routing.
 let _apiBase = 'https://mailer.hertzai.com';
+
+// 2026-06-18: SOCIAL data MUST be on central HARTOS (azurekong) to be
+// cross-user visible.  Communities, posts, friends, mentions, channel
+// bindings, conversations are public/shared by definition — they
+// belong on the shared backend, not a per-user local-flat instance.
+// Reads can still try PeerLink first (cached state is fine for fast
+// local rendering), but the FAILOVER target on read AND the ONLY
+// target on write is central, never the legacy mailer base.
+const _CENTRAL_SOCIAL = 'https://azurekong.hertzai.com/api/social';
 let CODING_BASE_URL = `${_apiBase}/api/coding`;
 let INTELLIGENCE_BASE_URL = `${_apiBase}/api/v1/intelligence`;
 let BUILDS_BASE_URL = `${_apiBase}/api/v1/builds`;
@@ -105,21 +67,81 @@ const _resolveSocialBase = async () => {
     const base = await endpointResolver.getApiBaseUrl();
     if (base) return `${base}/api/social`;
   } catch (_) {
-    // Fall through to legacy base.
+    // Fall through to central social base.
   }
-  return `${_apiBase}/api/social`;
+  // 2026-06-18: changed from `${_apiBase}/api/social` (mailer, legacy)
+  // to central HARTOS — social data lives there.
+  return _CENTRAL_SOCIAL;
 };
 
-const getUserId = () =>
-  new Promise((resolve, reject) => {
-    try {
-      NativeModules.OnboardingModule.getUser_id((userId) => {
-        resolve(userId);
-      });
-    } catch (err) {
-      reject(err);
+// 2026-06-16 fix (recurring): when PeerLink resolved a LAN endpoint
+// (e.g. local Nunba at 192.168.0.x) that has gone unresponsive, every
+// social API call throws "Network request failed" and the UI sees an
+// empty list with no recovery.  This wrapper detects native fetch
+// network errors (TypeError on RN), invalidates the resolved base so
+// the next resolver call refreshes, and retries the request against
+// the cloud fallback exactly once.  Server errors (4xx/5xx) bubble
+// up unchanged — only connect-level failures trigger the failover.
+// A discovered peer is not a safe home for social data: it may be an older
+// Nunba build without the endpoint (404), may not have approved this phone
+// (401/403 -- the Hevolve -> HARTOS exchange is cloud-only by design, so
+// socialAuth never sends account credentials to a peer), or may be someone
+// else's desktop on the same Wi-Fi.  Measured on a real phone: Encounters
+// showed "The server rejected your login" and "Couldn't save your sharing
+// choice" to a signed-in user whenever it shared a Wi-Fi with a Nunba node.
+const _PEER_CANNOT_SERVE = new Set([401, 403, 404]);
+const _isWrite = (init) => !!(init && init.method && init.method.toUpperCase() !== 'GET');
+// Who the signed-in account is: central's answer, never a peer's.  A peer
+// that approved this phone answers with its own local user, whose id is in
+// no central match or conversation.
+const _CENTRAL_ONLY_READS = new Set(['/auth/me']);
+
+const _fetchSocial = async (path, params, init) => {
+  // Writes go to central only -- the invariant stated above.  Reads may use
+  // the resolved peer for fast local rendering.
+  let base = _isWrite(init) || _CENTRAL_ONLY_READS.has(path)
+    ? _CENTRAL_SOCIAL
+    : await _resolveSocialBase();
+  const buildOnce = () => buildUrl(path, params, base);
+  try {
+    const response = await fetchSocialAuthenticated(buildOnce(), init);
+    // A peer that doesn't know this user or doesn't serve this endpoint is
+    // not an answer -- replay the read once against central, where
+    // fetchSocialAuthenticated runs the credential exchange.
+    if (base !== _CENTRAL_SOCIAL && _PEER_CANNOT_SERVE.has(response.status)) {
+      base = _CENTRAL_SOCIAL;
+      return await fetchSocialAuthenticated(buildOnce(), init);
     }
-  });
+    return response;
+  } catch (err) {
+    const msg = String(err && err.message || err);
+    const isNetwork =
+      err && (err.name === 'TypeError' || /Network request failed|Failed to fetch/i.test(msg));
+    if (isNetwork) {
+      // Force re-resolve: peer endpoint is dead, fall back to central.
+      try { endpointResolver.invalidateCache?.(); } catch (_) {}
+      // 2026-06-18: failover target is central HARTOS (azurekong), not
+      // legacy mailer.  Social writes/reads land there or nowhere.
+      base = _CENTRAL_SOCIAL;
+      try {
+        return await fetchSocialAuthenticated(buildOnce(), init);
+      } catch (_) {
+        // fall through to synthesized response below
+      }
+    }
+    // ApiErrorBanner contract (test:53): helpers must "emit + return",
+    // never "emit + throw".  Synthesize a non-OK Response so the caller's
+    // `_reportFailure(...)` (services/apiFailure.js) runs uniformly.
+    // TRANSPORT_ERROR_STATUS (not 0) because the Response constructor
+    // rejects a 0 status; consumers must treat it as a NETWORK fault, not
+    // a server 5xx.  See ApiErrorBanner.messageFor().
+    return new Response('{}', {
+      status: TRANSPORT_ERROR_STATUS, // see services/apiErrorMessages.js
+      statusText: msg.slice(0, 200),
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+};
 
 const buildUrl = (path, params, base) => {
   let url = `${base}${path}`;
@@ -135,121 +157,11 @@ const buildUrl = (path, params, base) => {
   return url;
 };
 
-const getAccessToken = () =>
-  new Promise((resolve, reject) => {
-    try {
-      NativeModules.OnboardingModule.getAccessToken((token) => {
-        resolve(token);
-      });
-    } catch (err) {
-      reject(err);
-    }
-  });
-
-// Bridged HARTOS-native token (see signupApi.js linkHevolveAccount / HARTOS
-// integrations/social/api.py link_hevolve), kept in its own Keychain slot
-// (setHartosToken/getHartosToken) separate from the Hevolve access_token
-// used by _mailerHeaders below. HARTOS's require_auth only accepts its own
-// JWTs/api_tokens — the opaque Hevolve access_token was never valid here,
-// which is why /api/social/* previously 401'd regardless of token freshness.
-const getHartosToken = () =>
-  new Promise((resolve, reject) => {
-    try {
-      NativeModules.OnboardingModule.getHartosToken((token) => {
-        resolve(token);
-      });
-    } catch (err) {
-      reject(err);
-    }
-  });
-
-// The bearer is chosen by where the call lands:
-//   - the desktop selected in Privacy: the token this phone signs with its
-//     PeerLink key (the desktop owner allows the phone once);
-//   - cloud HARTOS: the HARTOS token from the Keychain;
-//   - the HTTPS legacy base (mailer.hertzai.com for coding, goals,
-//     intelligence, builds, ip and admin, or an HTTPS developer override):
-//     the Hevolve account token, what these calls sent before HARTOS tokens.
-// Any other host (a LAN address without a device credential, plain HTTP)
-// gets no credential at all: the request is refused before it is sent.
-const _isLegacyHttpsUrl = (url) =>
-  _apiBase.startsWith('https://') && url.startsWith(`${_apiBase.replace(/\/+$/, '')}/`);
-
-const getHeaders = async (url) => {
-  const endpoint = await endpointResolver.getApiBase();
-  const base = endpoint.url.replace(/\/+$/, '');
-  let token;
-  if (endpoint.source === 'lan' && endpoint.credential && url.startsWith(base + '/')) {
-    token = endpoint.credential;
-  } else if (_isCloudUrl(url)) {
-    token = await getHartosToken().catch(() => null);
-  } else if (_isLegacyHttpsUrl(url)) {
-    token = await getAccessToken().catch(() => null);
-  } else {
-    throw new Error('No device credential for this desktop. Connect it in Privacy settings and allow this iPhone on the desktop.');
-  }
-  const headers = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  return headers;
-};
-
-// Re-link with the currently authenticated account, keeping the Hevolve
-// credential separate from the HARTOS Keychain slot. Never log either token.
-let _refreshInFlight = null;
-export const ensureFreshHartosToken = () => {
-  if (_refreshInFlight) return _refreshInFlight;
-  _refreshInFlight = (async () => {
-    try {
-      const m = NativeModules.OnboardingModule;
-      const token = await getAccessToken();
-      if (!token) return null;
-      const userId = await getUserId();
-      const [name, email, phone] = await new Promise(resolve => {
-        if (typeof m?.getStudentNameAndEmail !== 'function') return resolve([]);
-        m.getStudentNameAndEmail((nm, em, ph) => resolve([nm, em, ph]));
-      });
-      if (!email) return null;
-      const linked = await linkHevolveAccount({
-        hevolveUserId: userId, phoneNumber: phone, name, email, accessToken: token,
-      });
-      // A sign-out/account change while the exchange was pending must not
-      // install the previous account's social identity.
-      if (await getAccessToken() !== token) return null;
-      await m.setHartosToken(linked.token);
-      try { DeviceEventEmitter.emit('authChanged'); } catch (_) {}
-      return linked.token;
-    } catch (_) {
-      return null;
-    } finally {
-      _refreshInFlight = null;
-    }
-  })();
-  return _refreshInFlight;
-};
-
-// Authenticated fetch shared by every API family below (social, coding,
-// goals, intelligence, builds, ip). On a 401, tries ensureFreshHartosToken()
-// once and — only if it actually produced a new token — retries the SAME
-// request with fresh headers before giving up. Concurrent 401s across
-// different in-flight requests share the one refresh via the dedup above,
-// so a burst of parallel calls costs one refresh round-trip, not N.
-const _authedFetch = async (url, { method = 'GET', body, extraHeaders } = {}) => {
-  const doFetch = async () => {
-    const headers = await getHeaders(url);
-    if (extraHeaders) Object.assign(headers, await extraHeaders());
-    return fetch(url, {
-      method,
-      headers,
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
-  };
-  let response = await doFetch();
-  if (response.status === 401 && _isCloudUrl(url)) {
-    const fresh = await ensureFreshHartosToken();
-    if (fresh) response = await doFetch();
-  }
-  return response;
-};
+// Auth lives in services/apiHelpers.js — the one place that bounds the
+// OnboardingModule callbacks. This file used to carry its own unbounded copy,
+// which is why a silent native callback hung every social request and left the
+// Games hub spinning indefinitely.
+const getHeaders = getAuthHeaders;
 
 // Polish round 3 perf 2026-06-03: bust the GET cache for the path
 // and its first 2 ancestors so a POST /posts/123/like invalidates
@@ -262,62 +174,61 @@ const _bustForPath = (path) => {
   if (parts.length > 2) apiCache.bust(`GET:/${parts[0]}/${parts[1]}:`);
 };
 
-const _isNetworkError = (err) =>
-  !!err && (err.name === 'TypeError' || /Network request failed|Failed to fetch/i.test(String(err.message || err)));
-
-// The selected desktop can disappear between the resolver's health check and
-// this call (Wi-Fi change, desktop closed). Forget the resolved base so the
-// next call re-checks it and falls back to the cloud. A read is replayed once
-// against the fresh choice; a write is not, so it never lands twice.
-const _socialFetch = async (path, params, init) => {
-  const send = async () => {
-    const url = buildUrl(path, params, await _resolveSocialBase());
-    return { url, response: await _authedFetch(url, init) };
-  };
-  try {
-    return await send();
-  } catch (err) {
-    if (!_isNetworkError(err)) throw err;
-    try { endpointResolver.invalidateCache(); } catch (_) {}
-    if (init.method !== 'GET') throw err;
-    return send();
-  }
-};
-
 const get = async (path, params) => {
-  // Polish round 3 perf 2026-06-03: 30s TTL cache so tab-flipping
-  // (Feed → Notifications → back to Feed) doesn't re-fetch the same
-  // list.  Mutations bust the cache for the affected path tree, so
-  // freshness is preserved when the user actually changes state.
-  const base = await _resolveSocialBase();
-  const cacheKey = `GET:${path}:${base}:${params ? JSON.stringify(params) : ''}`;
+  const cacheKey = `GET:${path}:${params ? JSON.stringify(params) : ''}`;
   return apiCache.wrap(cacheKey, null, 30000, async () => {
-    const { url, response } = await _socialFetch(path, params, { method: 'GET' });
-    if (!response.ok) _emitApiError(path, response.status, 'GET', url);
-    return _safeJson(response);
+    const headers = await getHeaders();
+    const response = await _fetchSocial(path, params, { method: 'GET', headers });
+    const json = await safeJson(response);
+    _reportFailure(path, response, json, 'GET');
+    return json;
   });
 };
 
 const post = async (path, body) => {
-  const { url, response } = await _socialFetch(path, undefined, { method: 'POST', body });
-  if (!response.ok) _emitApiError(path, response.status, 'POST', url);
-  const json = await _safeJson(response);
+  const headers = await getHeaders();
+  const response = await _fetchSocial(path, undefined, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
+  const json = await safeJson(response);
+  _reportFailure(path, response, json, 'POST');
   if (response.ok) _bustForPath(path);
   return json;
 };
 
 const patch = async (path, body) => {
-  const { url, response } = await _socialFetch(path, undefined, { method: 'PATCH', body });
-  if (!response.ok) _emitApiError(path, response.status, 'PATCH', url);
-  const json = await _safeJson(response);
+  const headers = await getHeaders();
+  const response = await _fetchSocial(path, undefined, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify(body),
+  });
+  const json = await safeJson(response);
+  _reportFailure(path, response, json, 'PATCH');
+  if (response.ok) _bustForPath(path);
+  return json;
+};
+
+const put = async (path, body) => {
+  const headers = await getHeaders();
+  const response = await _fetchSocial(path, undefined, {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify(body),
+  });
+  const json = await safeJson(response);
+  _reportFailure(path, response, json, 'PUT');
   if (response.ok) _bustForPath(path);
   return json;
 };
 
 const del = async (path) => {
-  const { url, response } = await _socialFetch(path, undefined, { method: 'DELETE' });
-  if (!response.ok) _emitApiError(path, response.status, 'DELETE', url);
-  const json = await _safeJson(response);
+  const headers = await getHeaders();
+  const response = await _fetchSocial(path, undefined, { method: 'DELETE', headers });
+  const json = await safeJson(response);
+  _reportFailure(path, response, json, 'DELETE');
   if (response.ok) _bustForPath(path);
   return json;
 };
@@ -385,6 +296,12 @@ export const encountersApi = {
 export const bleEncounterApi = {
   // J200, J201 — discoverable consent + state
   getDiscoverable: () => get('/encounter/discoverable'),
+  // The server keeps the stored vibe_tags, face_visible and avatar_style
+  // when a toggle omits them (vibe_tags is also written by the persona
+  // card).  So each goes on the wire only when the caller passes it;
+  // undefined / null is "not given", never [] / false / the default style
+  // (which reset them).  enabled and age_claim_18 are always sent: consent
+  // is never implied.  Same contract as Nunba landing-page.
   setDiscoverable: ({
     enabled,
     age_claim_18,
@@ -392,15 +309,22 @@ export const bleEncounterApi = {
     face_visible,
     avatar_style,
     vibe_tags,
-  }) =>
-    post('/encounter/discoverable', {
+  }) => {
+    const body = {
       enabled: !!enabled,
       age_claim_18: !!age_claim_18,
       ttl_sec: ttl_sec || undefined,
-      face_visible: !!face_visible,
-      avatar_style: avatar_style || 'studio_ghibli',
-      vibe_tags: vibe_tags || [],
-    }),
+    };
+    if (face_visible != null) body.face_visible = !!face_visible;
+    if (avatar_style != null) body.avatar_style = avatar_style;
+    if (vibe_tags != null) body.vibe_tags = vibe_tags;
+    return post('/encounter/discoverable', body);
+  },
+
+  // Persona card (HARTOS GET/PUT /encounter/persona): bio, recognize_me,
+  // vibe_tags, interests_discoverable.  PUT changes only the fields given.
+  getPersona: () => get('/encounter/persona'),
+  setPersona: (fields) => put('/encounter/persona', fields),
 
   // J200 — phone registers current rotating pubkey
   registerPubkey: (pubkey) =>
@@ -512,8 +436,13 @@ export const challengesApi = {
 };
 
 // --- Seasons ---
+// `upcoming` and `past` are optional server endpoints — SeasonScreen wraps each
+// in try/catch and silently hides its section when the call fails, so this
+// ships without blocking on backend work.  See "seasons-schedule" gap notes.
 export const seasonsApi = {
   current: () => get('/seasons/current'),
+  upcoming: () => get('/seasons/upcoming'),
+  past: () => get('/seasons/past'),
   leaderboard: (id, params) => get(`/seasons/${id}/leaderboard`, params),
   achievements: (id) => get(`/seasons/${id}/achievements`),
 };
@@ -685,18 +614,21 @@ export const dashboardApi = {
 
 // --- Coding Agent (separate base URL: /api/coding, not /api/social) ---
 const codingGet = async (path, params) => {
+  const headers = await getHeaders();
   const url = buildUrl(path, params, CODING_BASE_URL);
-  const response = await _authedFetch(url, { method: 'GET' });
+  const response = await fetch(url, { method: 'GET', headers });
   return response.json();
 };
 const codingPost = async (path, body) => {
+  const headers = await getHeaders();
   const url = buildUrl(path, undefined, CODING_BASE_URL);
-  const response = await _authedFetch(url, { method: 'POST', body });
+  const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
   return response.json();
 };
 export const codingApi = {
   goals: (params) => codingGet('/goals', params),
   goal: (id) => codingGet(`/goals/${id}`),
+  createGoal: (data) => codingPost('/goals', data),
   optIn: (userId) => codingPost(`/opt-in/${userId}`, {}),
   optOut: (userId) => codingPost(`/opt-out/${userId}`, {}),
   idleStats: () => codingGet('/idle-stats'),
@@ -704,13 +636,19 @@ export const codingApi = {
 
 // --- Unified Goals API (all goal types) ---
 const goalsGet = async (path, params) => {
+  const headers = await getHeaders();
   const url = buildUrl(path, params, GOALS_BASE_URL);
-  const response = await _authedFetch(url, { method: 'GET' });
+  const response = await fetch(url, { method: 'GET', headers });
   return response.json();
 };
 const goalsPost = async (path, body) => {
+  const headers = await getHeaders();
   const url = buildUrl(path, undefined, GOALS_BASE_URL);
-  const response = await _authedFetch(url, { method: 'POST', body });
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
   return response.json();
 };
 export const goalsApi = {
@@ -720,27 +658,35 @@ export const goalsApi = {
 };
 
 // --- Commercial Intelligence API ---
-const _intelExtraHeaders = async () => {
+const intelGet = async (path, params) => {
+  const headers = await getHeaders();
+  // Also attach X-API-Key if stored
   try {
     const apiKey = await AsyncStorage.getItem('intelligence_api_key');
-    return apiKey ? { 'X-API-Key': apiKey } : {};
-  } catch (_) {
-    return {};
-  }
-};
-const intelGet = async (path, params) => {
+    if (apiKey) headers['X-API-Key'] = apiKey;
+  } catch (_) {}
   const url = buildUrl(path, params, INTELLIGENCE_BASE_URL);
-  const response = await _authedFetch(url, { method: 'GET', extraHeaders: _intelExtraHeaders });
+  const response = await fetch(url, { method: 'GET', headers });
   return response.json();
 };
 const intelPost = async (path, body) => {
+  const headers = await getHeaders();
+  try {
+    const apiKey = await AsyncStorage.getItem('intelligence_api_key');
+    if (apiKey) headers['X-API-Key'] = apiKey;
+  } catch (_) {}
   const url = buildUrl(path, undefined, INTELLIGENCE_BASE_URL);
-  const response = await _authedFetch(url, { method: 'POST', body, extraHeaders: _intelExtraHeaders });
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
   return response.json();
 };
 const intelDel = async (path) => {
+  const headers = await getHeaders();
   const url = buildUrl(path, undefined, INTELLIGENCE_BASE_URL);
-  const response = await _authedFetch(url, { method: 'DELETE', extraHeaders: _intelExtraHeaders });
+  const response = await fetch(url, { method: 'DELETE', headers });
   return response.json();
 };
 export const intelligenceApi = {
@@ -758,13 +704,19 @@ export const intelligenceApi = {
 
 // --- Build Distribution API ---
 const buildsGet = async (path, params) => {
+  const headers = await getHeaders();
   const url = buildUrl(path, params, BUILDS_BASE_URL);
-  const response = await _authedFetch(url, { method: 'GET' });
+  const response = await fetch(url, { method: 'GET', headers });
   return response.json();
 };
 const buildsPost = async (path, body) => {
+  const headers = await getHeaders();
   const url = buildUrl(path, undefined, BUILDS_BASE_URL);
-  const response = await _authedFetch(url, { method: 'POST', body });
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
   return response.json();
 };
 export const buildsApi = {
@@ -776,13 +728,19 @@ export const buildsApi = {
 
 // --- Defensive IP / Provenance API ---
 const ipGet = async (path, params) => {
+  const headers = await getHeaders();
   const url = buildUrl(path, params, IP_BASE_URL);
-  const response = await _authedFetch(url, { method: 'GET' });
+  const response = await fetch(url, { method: 'GET', headers });
   return response.json();
 };
 const ipPost = async (path, body) => {
+  const headers = await getHeaders();
   const url = buildUrl(path, undefined, IP_BASE_URL);
-  const response = await _authedFetch(url, { method: 'POST', body });
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
   return response.json();
 };
 export const ipApi = {
@@ -856,14 +814,54 @@ export const shareApi = {
 };
 
 // --- Channels (enhanced with messaging + notification routing from Nunba-HART) ---
+
+// HARTOS (integrations/social/api_channels.py) names these fields differently
+// from what the channel screens read.  One translation, here at the API
+// boundary, so a screen never has to know: a binding is {channel_type,
+// channel_sender_id, is_active}, a conversation entry carries channel_type, and
+// the history route pages by page/per_page and filters by channel_type.
+export const channelBindingForUi = (b) => (b && typeof b === 'object' ? {
+  ...b,
+  channel: b.channel_type,
+  sender_id: b.channel_sender_id,
+  status: b.is_active === false ? 'inactive' : 'active',
+} : b);
+
+export const channelEntryForUi = (e) => (e && typeof e === 'object' ? {
+  ...e,
+  channel: e.channel_type,
+} : e);
+
+// {limit, offset, channel} (what the screens send) -> {per_page, page, channel_type}
+export const channelHistoryParams = (params = {}) => {
+  const { limit, offset, channel, ...rest } = params;
+  const out = { ...rest };
+  const perPage = limit > 0 ? limit : undefined;
+  if (perPage) out.per_page = perPage;
+  if (perPage && offset > 0) out.page = Math.floor(offset / perPage) + 1;
+  if (channel) out.channel_type = channel;
+  return out;
+};
+
+const _mapData = (promise, fn) => promise.then((res) => (
+  res && res.success && Array.isArray(res.data) ? { ...res, data: res.data.map(fn) } : res));
+
 export const channelsApi = {
   catalog: () => get('/channels/catalog'),
-  bindings: () => get('/channels/bindings'),
+  bindings: () => _mapData(get('/channels/bindings'), channelBindingForUi),
   createBinding: (data) => post('/channels/bindings', data),
   removeBinding: (id) => del(`/channels/bindings/${id}`),
   setPreferred: (id) => patch(`/channels/bindings/${id}/preferred`, {}),
   generatePairCode: () => post('/channels/pair/generate', {}),
   verifyPairCode: (data) => post('/channels/pair/verify', data),
+  // #464 (2026-06-22): start the OAuth click-through for a channel.
+  // The server returns { auth_url, state }; the app then opens
+  // auth_url via Linking and waits for the hevolve://oauth-complete
+  // deep-link callback (handled in deepLinkService).  Replaces the
+  // pre-#464 fallback that asked users to paste client_id/secret
+  // manually for OAuth channels.
+  oauthStart: (channelType) =>
+    post('/channels/oauth/start', { channel_type: channelType }),
   // Real WhatsApp linking (embedded Baileys gateway) — separate from the
   // generic pairing-code flow above. whatsappStatus polls for QR/auth
   // state; whatsappPairCode mints the "Link with phone number" code.
@@ -876,7 +874,8 @@ export const channelsApi = {
   }),
   whatsappSend: (to, text) => post('/channels/whatsapp/send', { to, text }),
   presence: () => get('/channels/presence'),
-  conversationHistory: (params) => get('/channels/conversations', params),
+  conversationHistory: (params) => _mapData(
+    get('/channels/conversations', channelHistoryParams(params)), channelEntryForUi),
   // Send a message through a channel (Nunba-HART ChannelAdapter pattern)
   sendMessage: (data) => post('/channels/send', data),
   // Send a notification through a channel (Nunba-HART ResponseRouter pattern)
@@ -956,13 +955,19 @@ let ADMIN_BASE_URL = `${_apiBase}/api/admin`;
 const getAdminBase = () => `${_apiBase}/api/admin`;
 
 const adminGet = async (path, params) => {
+  const headers = await getHeaders();
   const url = buildUrl(path, params, getAdminBase());
-  const response = await _authedFetch(url, { method: 'GET' });
+  const response = await fetch(url, { method: 'GET', headers });
   return response.json();
 };
 const adminPost = async (path, body) => {
+  const headers = await getHeaders();
   const url = buildUrl(path, undefined, getAdminBase());
-  const response = await _authedFetch(url, { method: 'POST', body });
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
   return response.json();
 };
 

@@ -26,7 +26,6 @@ class AppDelegate: RCTAppDelegate {
     // Explicit local testing action: reset only this app's login tokens.
     if ProcessInfo.processInfo.arguments.contains("--reset-login") {
       OnboardingModule.writeToken(nil)
-      OnboardingModule.writeHartosToken(nil)
     }
     #endif
 
