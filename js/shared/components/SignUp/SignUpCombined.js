@@ -14,7 +14,7 @@ import {NavigationContainer, NavigationIndependentTree} from '@react-navigation/
 import {createNativeStackNavigator} from '@react-navigation/native-stack';
 
 import PhoneEmailandName from './PhoneEmailandName';
-import OtpVerification from './OtpVerification';
+import OtpVerification from '../../../ios/screens/OtpVerification';
 
 const {OnboardingModule} = NativeModules;
 

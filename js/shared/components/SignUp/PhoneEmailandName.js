@@ -31,9 +31,9 @@ import axios from 'axios';
 import CountryPicker from 'react-native-country-codes-picker';
 
 import resources from './translations';
-// Shared cross-platform signup service (the Android signUp + OTP send is
-// native Java with no iOS counterpart — see services/signupApi.js).
-import { registerStudent } from '../../services/signupApi';
+// iOS-only signup service (the Android signUp + OTP send is
+// native Java with no iOS counterpart yet — see js/ios/services/signupApi.js).
+import { registerStudent } from '../../../ios/services/signupApi';
 
 // i18next is initialized here at module scope because this screen is the
 // entry point of the iOS signup flow and renders WITHOUT any sibling
