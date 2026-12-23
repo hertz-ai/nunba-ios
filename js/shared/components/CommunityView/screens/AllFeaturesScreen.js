@@ -6,11 +6,12 @@ import {
   StyleSheet,
   StatusBar,
   ScrollView,
+  Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import { useNavigation } from '@react-navigation/native';
-import { CommonActions } from '@react-navigation/native';
+import { CommonActions, StackActions } from '@react-navigation/native';
 import ICON_MAP from '../../../utils/iconMap';
 import { colors, borderRadius, spacing, fontSize, fontWeight } from '../../../theme/colors';
 
@@ -93,8 +94,16 @@ const AllFeaturesScreen = () => {
               accessibilityLabel={item.label}
               accessibilityRole="button"
               onPress={() => {
+                // This grid is a transparentModal.  On iOS a screen pushed
+                // on top of it opens INSIDE the overlay: stacked sheet
+                // edges at the top, and the status bar (clock) takes the
+                // overlay's style, dark on the dark screen.  So on iOS the
+                // grid gives its place to the feature.  Android keeps
+                // pushing, so Back still returns to the grid there.
                 navigation.dispatch(
-                  CommonActions.navigate({ name: item.screen })
+                  Platform.OS === 'ios'
+                    ? StackActions.replace(item.screen)
+                    : CommonActions.navigate({ name: item.screen })
                 );
               }}
             >
