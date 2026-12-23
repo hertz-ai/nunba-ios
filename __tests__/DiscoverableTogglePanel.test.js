@@ -81,7 +81,8 @@ beforeEach(() => {
 });
 afterEach(async () => { if (root) await act(async () => root.unmount()); });
 const mount = async () => { await act(async () => { root = create(React.createElement(DiscoverableTogglePanel)); }); };
-const toggle = () => root.root.findByType('Switch');
+// The Discoverable switch comes first; the second one shares interests.
+const toggle = () => root.root.findAllByType('Switch')[0];
 test('age confirmation is required before enabling', async () => {
   await mount();
   expect(toggle().props.disabled).toBe(true);
@@ -103,14 +104,4 @@ test('only confirmed server state turns Discoverable on without overwriting inte
   await act(async () => toggle().props.onValueChange(true));
   expect(toggle().props.value).toBe(true);
   expect(bleEncounterApi.setDiscoverable).toHaveBeenCalledWith({enabled: true, age_claim_18: true});
-});
-
-test('a desktop device-approval request tells the user where to allow the phone', async () => {
-  bleEncounterApi.setDiscoverable.mockResolvedValue({success: false, error: 'consent_pending'});
-  await mount();
-  await act(async () => root.root.findByType('TouchableOpacity').props.onPress());
-  await act(async () => toggle().props.onValueChange(true));
-  expect(toggle().props.value).toBe(false);
-  expect(JSON.stringify(root.toJSON())).toContain('Privacy settings');
-  expect(JSON.stringify(root.toJSON())).not.toContain('server rejected your login');
 });

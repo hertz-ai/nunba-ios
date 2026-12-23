@@ -1,4 +1,5 @@
-import { NativeModules } from 'react-native';
+import { NativeModules, Platform } from 'react-native';
+import { getAuthHeaders, getUserId } from './apiHelpers';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import endpointResolver from './endpointResolver';
 
@@ -14,30 +15,23 @@ let CHAT_BASE_URL = 'https://mailer.hertzai.com';
   } catch (_) {}
 })();
 
+// {url, source} from ONE resolver read: reading the source separately
+// (getLastSource) gives null when invalidateCache() ran in between
+// (apiFailure does on any 5xx or network failure), and a LAN turn then lost
+// its long iOS wait.
 const _resolveChatBase = async () => {
   try {
-    const base = await endpointResolver.getApiBaseUrl();
-    if (base) return base;
+    const { url, source } = await endpointResolver.getApiBase();
+    if (url) return { url: url.replace(/\/+$/, ''), source };
   } catch (_) {
     // Fall through to legacy.
   }
-  return CHAT_BASE_URL;
+  return { url: CHAT_BASE_URL, source: null };
 };
 
 export const setBaseUrl = (custom) => {
   if (custom) CHAT_BASE_URL = custom;
 };
-
-const getUserId = () =>
-  new Promise((resolve, reject) => {
-    try {
-      NativeModules.OnboardingModule.getUser_id((userId) => {
-        resolve(userId);
-      });
-    } catch (err) {
-      reject(err);
-    }
-  });
 
 const buildUrl = (path, params, base) => {
   let url = `${base}${path}`;
@@ -53,27 +47,12 @@ const buildUrl = (path, params, base) => {
   return url;
 };
 
-const getAccessToken = () =>
-  new Promise((resolve, reject) => {
-    try {
-      NativeModules.OnboardingModule.getAccessToken((token) => {
-        resolve(token);
-      });
-    } catch (err) {
-      reject(err);
-    }
-  });
-
-const getHeaders = async () => {
-  const token = await getAccessToken();
-  return {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${token}`,
-  };
-};
+// Auth lives in services/apiHelpers.js — see the note in socialApi.js.
+// getAuthHeaders carries the credential the resolved node can verify (#111).
+const getHeaders = getAuthHeaders;
 
 const get = async (path, params) => {
-  const [headers, base] = await Promise.all([
+  const [headers, { url: base }] = await Promise.all([
     getHeaders(),
     _resolveChatBase(),
   ]);
@@ -82,16 +61,58 @@ const get = async (path, params) => {
   return response.json();
 };
 
+/**
+ * How long an iOS POST to the person's own desktop (source 'lan') waits.
+ * fetch sets no timeout, so iOS gives the request its 60 s default: on
+ * 2026-12-03 the desktop answered an iPhone "hi" in 66 s and the phone had
+ * already shown "Could not reach the bot".  An agent turn on the desktop can
+ * run its whole recipe first (14 min 22 s measured 2026-11-26), so it waits
+ * 30 minutes.
+ */
+export const IOS_LAN_TURN_TIMEOUT_MS = 30 * 60 * 1000;
+
+/** Only iOS calls to the LAN desktop wait longer; every other call keeps fetch. */
+export const needsLongLanWait = (platformOs, source) =>
+  platformOs === 'ios' && source === 'lan';
+
+// fetch cannot carry a timeout through to iOS, XMLHttpRequest can
+// (RCTNetworking sets it as the request's timeoutInterval).
+const postWithTimeout = (url, headers, body, timeoutMs) =>
+  new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    Object.keys(headers || {}).forEach((k) => {
+      if (headers[k] !== undefined && headers[k] !== null) {
+        xhr.setRequestHeader(k, headers[k]);
+      }
+    });
+    xhr.timeout = timeoutMs;
+    xhr.onload = () => {
+      try {
+        resolve(JSON.parse(xhr.responseText));
+      } catch (e) {
+        reject(e);
+      }
+    };
+    xhr.onerror = () => reject(new TypeError('Network request failed'));
+    xhr.ontimeout = () => reject(new TypeError('Network request timed out'));
+    xhr.send(body);
+  });
+
 const post = async (path, body) => {
-  const [headers, base] = await Promise.all([
+  const [headers, { url: base, source }] = await Promise.all([
     getHeaders(),
     _resolveChatBase(),
   ]);
   const url = buildUrl(path, undefined, base);
+  const payload = JSON.stringify(body);
+  if (needsLongLanWait(Platform?.OS, source)) {
+    return postWithTimeout(url, headers, payload, IOS_LAN_TURN_TIMEOUT_MS);
+  }
   const response = await fetch(url, {
     method: 'POST',
     headers,
-    body: JSON.stringify(body),
+    body: payload,
   });
   return response.json();
 };

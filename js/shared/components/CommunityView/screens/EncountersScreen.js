@@ -1,14 +1,15 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
   TouchableOpacity,
   FlatList,
   StyleSheet,
-  SafeAreaView,
   StatusBar,
+  RefreshControl,
   Alert,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   widthPercentageToDP as wp,
   heightPercentageToDP as hp,
@@ -31,7 +32,7 @@ try {
 }
 const INSTA = themeColors.gradientInstagram;
 import useLocationPing from '../../../hooks/useLocationPing';
-import { encountersApi, authApi } from '../../../services/socialApi';
+import { encountersApi, authApi, conversationsApi } from '../../../services/socialApi';
 import ProximityBanner from '../components/Encounters/ProximityBanner';
 import ProximityMatchCard from '../components/Encounters/ProximityMatchCard';
 import MissedConnectionCard from '../components/Encounters/MissedConnectionCard';
@@ -163,6 +164,45 @@ const EncountersScreen = () => {
     fetchMyMissedConnections,
   ]);
 
+  // #463 (2026-06-22): pull-to-refresh wired across all 5 tabs.  The
+  // EncountersScreen has 5 distinct fetchers, one per tab — dispatch
+  // the right one based on activeTab.  Each tab's FlatList shares the
+  // same `refreshing` state + handler.
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshTimerRef = useRef(null);
+  const handleRefresh = useCallback(() => {
+    if (refreshing) return;
+    setRefreshing(true);
+    if (activeTab === 0) {
+      // Tab 0 = proximity matches, owned by useEncounterStore via BLE.
+      // No direct fetcher; pulse the BLE list as a best-effort proxy.
+      fetchBleMatches();
+    } else if (activeTab === 1) {
+      fetchMissedConnections();
+    } else if (activeTab === 2) {
+      fetchDiscoverySuggestions();
+    } else if (activeTab === 3) {
+      fetchMyMissedConnections();
+    } else if (activeTab === 4) {
+      fetchBleMatches();
+    }
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = setTimeout(() => {
+      setRefreshing(false);
+      refreshTimerRef.current = null;
+    }, 1500);
+  }, [
+    refreshing,
+    activeTab,
+    fetchMissedConnections,
+    fetchDiscoverySuggestions,
+    fetchBleMatches,
+    fetchMyMissedConnections,
+  ]);
+  useEffect(() => () => {
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+  }, []);
+
   const handleReveal = useCallback(async (matchId) => {
     // socialApi returns the {success, data} envelope instead of throwing on
     // HTTP errors, so a rejected reveal used to vanish silently and the card
@@ -227,10 +267,35 @@ const EncountersScreen = () => {
     setIcebreakerMatch({ ...match, kind: 'ble' });
   }, []);
 
-  const handleBreakTheIce = useCallback((match, name) => {
+  const handleBreakTheIce = useCallback((match, name, otherId) => {
     if (!match?.id) return;
-    setIcebreakerMatch({ ...match, kind: 'proximity', peerName: name || undefined });
+    setIcebreakerMatch({
+      ...match, kind: 'proximity', peerName: name || undefined, peerId: otherId || null,
+    });
   }, []);
+
+  // Main's Start Chat, kept for a backend that has no GPS icebreakers yet
+  // (it answers the draft 404): a plain DM with the other person.  The
+  // server dedups (kind='dm', members), so tapping again reopens the thread.
+  const handleIcebreakerUnavailable = useCallback(
+    async (match) => {
+      setIcebreakerMatch(null);
+      if (!match?.peerId) {
+        Alert.alert("Couldn't start chat", 'Please try again in a moment.');
+        return;
+      }
+      const res = await conversationsApi
+        .create({ kind: 'dm', member_ids: [match.peerId] })
+        .catch((e) => ({ success: false, error: e.message }));
+      const convId = res?.data?.id || res?.data?.conversation_id;
+      if (res?.success && convId) {
+        navigation.navigate('DirectChat', { conversation_id: convId, name: match.peerName });
+      } else {
+        Alert.alert("Couldn't start chat", res?.error || 'Please try again.');
+      }
+    },
+    [navigation],
+  );
 
   const openIcebreakerChat = useCallback(
     (convId, name) => {
@@ -315,7 +380,8 @@ const EncountersScreen = () => {
           )}
           <FlatList
             data={matches}
-            keyExtractor={(item) => item.id?.toString() || Math.random().toString()}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
+            keyExtractor={(item, index) => item.id?.toString() || `proximity-${index}`}
             renderItem={({ item }) => (
               <ProximityMatchCard
                 match={item}
@@ -360,12 +426,34 @@ const EncountersScreen = () => {
                 style={styles.enableButton}
               >
                 <MaterialIcons name="my-location" size={20} color="#FFFFFF" />
-                <Text style={styles.enableButtonText}>Enable Location</Text>
+                {/* #412 batch fix: button text was wrapping mid-word
+                    ("Enabl/e Loc") on Samsung S23 because the button has
+                    horizontal padding wp('7%') and the Text refused to
+                    shrink.  Locking to one line + adjustsFontSizeToFit
+                    keeps the CTA on one line at all phone widths. */}
+                <Text
+                  style={styles.enableButtonText}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}>
+                  Enable Location
+                </Text>
               </LinearGradient>
             ) : (
               <View style={[styles.enableButton, { backgroundColor: INSTA[1] }]}>
                 <MaterialIcons name="my-location" size={20} color="#FFFFFF" />
-                <Text style={styles.enableButtonText}>Enable Location</Text>
+                {/* #412 batch fix: button text was wrapping mid-word
+                    ("Enabl/e Loc") on Samsung S23 because the button has
+                    horizontal padding wp('7%') and the Text refused to
+                    shrink.  Locking to one line + adjustsFontSizeToFit
+                    keeps the CTA on one line at all phone widths. */}
+                <Text
+                  style={styles.enableButtonText}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}>
+                  Enable Location
+                </Text>
               </View>
             )}
           </TouchableOpacity>
@@ -414,7 +502,8 @@ const EncountersScreen = () => {
       </View>
       <FlatList
         data={missedConnections}
-        keyExtractor={(item) => item.id?.toString() || Math.random().toString()}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
+        keyExtractor={(item, index) => item.id?.toString() || `missed-${index}`}
         renderItem={({ item }) => (
           <MissedConnectionCard item={item} onPress={() => handleMissedPress(item)} />
         )}
@@ -457,6 +546,7 @@ const EncountersScreen = () => {
     // false for production releases.
     // TODO(2026-Q3): remove this gate after product greenlight;
     // cleanup tracked in ledger #444.
+    /* istanbul ignore next — production-only "Coming Soon" gate; __DEV__ is true in jest, branch unreachable in tests */
     if (!__DEV__) {
       return (
         <View style={styles.tabContent}>
@@ -475,8 +565,9 @@ const EncountersScreen = () => {
       <View style={styles.tabContent}>
         <FlatList
           data={discoverySuggestions}
-          keyExtractor={(item) =>
-            item.id?.toString() || Math.random().toString()
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
+          keyExtractor={(item, index) =>
+            item.id?.toString() || `discovery-${index}`
           }
           renderItem={({ item }) => (
             <EncounterCard
@@ -505,7 +596,8 @@ const EncountersScreen = () => {
     <View style={styles.tabContent}>
       <FlatList
         data={myMissedConnections}
-        keyExtractor={(item) => item.id?.toString() || Math.random().toString()}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
+        keyExtractor={(item, index) => item.id?.toString() || `my-missed-${index}`}
         renderItem={({ item }) => (
           <MissedConnectionCard item={item} onPress={() => handleMissedPress(item)} />
         )}
@@ -545,6 +637,7 @@ const EncountersScreen = () => {
     <View style={styles.tabContent}>
       <FlatList
         data={bleMatches}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
         keyExtractor={(item) => item.id?.toString() || Math.random().toString()}
         renderItem={({ item }) => (
           <BleMatchCard
@@ -581,6 +674,7 @@ const EncountersScreen = () => {
         return renderMyPostsTab();
       case 4:
         return renderBleMatchesTab();
+      /* istanbul ignore next — defensive default; activeTab is constrained to 0-4 by TAB_LABELS, unreachable via UI */
       default:
         return null;
     }
@@ -594,7 +688,16 @@ const EncountersScreen = () => {
           <Ionicons name="arrow-back" size={24} color="#FFF" />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Encounters</Text>
-        <TouchableOpacity accessibilityRole="button" accessibilityLabel="Privacy settings" testID="encounters-privacy" onPress={() => navigation.navigate("PrivacySettings")}><Text style={{color: "#FFF"}}>Privacy</Text></TouchableOpacity>
+        {/* Same 32 px as the back button, so the title stays centred. */}
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityLabel="Privacy settings"
+          testID="encounters-privacy"
+          onPress={() => navigation.navigate('PrivacySettings')}
+          style={styles.headerAction}
+        >
+          <Ionicons name="shield-checkmark-outline" size={24} color="#FFF" />
+        </TouchableOpacity>
       </View>
       {/* BLE consent panel — RN parity for the web SPA's
           DiscoverableTogglePanel (commit 5a705452 / F1 GREENLIT).
@@ -658,6 +761,7 @@ const EncountersScreen = () => {
         onClose={handleIcebreakerClose}
         onSent={handleIcebreakerSent}
         onOpenChat={handleIcebreakerOpenChat}
+        onUnavailable={handleIcebreakerUnavailable}
       />
     </SafeAreaView>
   );
@@ -684,8 +788,8 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     textAlign: 'center',
   },
-  headerSpacer: {
-    width: 32,
+  headerAction: {
+    padding: 4,
   },
   tabBar: {
     flexDirection: 'row',
@@ -744,7 +848,12 @@ const styles = StyleSheet.create({
     fontSize: wp('3.5%'),
     marginTop: hp('1%'),
     textAlign: 'center',
-    lineHeight: 22,
+    // 2026-06-20: fixed lineHeight (22) was SMALLER than fontSize on
+    // tablets (wp('3.5%') ≈ 25 on Xiaomi 1600px-wide @ density 2.25),
+    // so lines visually collapsed on top of each other.  Scale
+    // lineHeight off fontSize at ~1.45x so it tracks every form
+    // factor cleanly.
+    lineHeight: wp('3.5%') * 1.45,
   },
   enableButtonShadow: {
     marginTop: hp('3%'),
@@ -773,6 +882,9 @@ const styles = StyleSheet.create({
     fontSize: wp('3.5%'),
     textAlign: 'center',
     marginTop: hp('5%'),
+    // 2026-06-20: explicit lineHeight so default platform metrics
+    // don't collapse multi-line empty-state copy on tablets.
+    lineHeight: wp('3.5%') * 1.45,
   },
   missedHeader: {
     flexDirection: 'row',

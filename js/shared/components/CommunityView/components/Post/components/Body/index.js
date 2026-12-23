@@ -14,10 +14,12 @@ import {
   widthPercentageToDP as wp,
   heightPercentageToDP as hp,
 } from 'react-native-responsive-screen';
-// react-native-video v6 supports both old and new architecture (RN 0.71+),
-// so the old RCTVideo view-manager availability check is no longer needed.
+// Use plain react-native-video instead of react-native-video-controls.
+// The controls wrapper renders a hardcoded "Video unavailable" text +
+// error icon when the source fails to load — user reported seeing that
+// overlay on broken video URLs (2026-06-02).  Plain Video has no built-in
+// error UI; we silently hide the post via videoErrored state.
 import Video from 'react-native-video';
-
 const Body = ({ resourceUri, contentType, caption, userData }) => {
   const navigation = useNavigation();
   const [textShown, setTextShown] = useState(false);
@@ -97,7 +99,10 @@ const Body = ({ resourceUri, contentType, caption, userData }) => {
           // half-written file.
           try {
             const stat = await RNFetchBlob.fs.stat(cached);
-            if (!cancelled && stat && Number(stat.size) > 0) {
+            // Match MediaCacheManager's MIN_VALID_BYTES (4 KB).  Tiny
+            // files are partial writes from the pre-fix build that
+            // wrote bytes straight to the final target path.
+            if (!cancelled && stat && Number(stat.size) >= 4096) {
               setVideoSource((prev) =>
                 prev?.uri?.startsWith('file://') ? prev : { uri: `file://${cached}` },
               );
@@ -181,7 +186,7 @@ const Body = ({ resourceUri, contentType, caption, userData }) => {
             style={[containercaption, { lineHeight: 21 }]}
             onTextLayout={onTextLayout}
             onPress={toggleNumberOfLines}
-            numberOfLines={textShown ? undefined : 1}
+            numberOfLines={textShown ? undefined : 2}
           >
             {caption}
             {lengthMore ? (textShown ? ' Read less' : ' Read more') : null}
@@ -199,6 +204,7 @@ const Body = ({ resourceUri, contentType, caption, userData }) => {
                 resizeMode="cover"
                 repeat={false}
                 onError={() => setVideoErrored(true)}
+                ignoreSilentSwitch="ignore"
               />
               <TouchableOpacity style={styles.muteButton} onPress={toggleMute}>
                 <Icon name={muteIcon} size={24} color="white" />
