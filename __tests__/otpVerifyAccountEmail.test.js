@@ -21,7 +21,11 @@ jest.mock('react-native', () => ({
 }));
 jest.mock('react-native-responsive-screen', () => ({widthPercentageToDP: () => 10, heightPercentageToDP: () => 10}));
 jest.mock('i18next', () => ({t: x => x}));
-jest.mock('../js/ios/services/signupApi', () => ({sendLoginOtp: jest.fn(), verifyOtp: jest.fn(), isVerifySuccess: r => r && r.user_id != null}));
+jest.mock('react-native-webview', () => ({WebView: 'WebView'}));
+jest.mock('axios', () => ({create: () => ({post: jest.fn()})}));
+jest.mock('../js/ios/services/signupApi', () => ({
+  ...jest.requireActual('../js/ios/services/signupApi'), sendLoginOtp: jest.fn(), verifyOtp: jest.fn(),
+}));
 const {DeviceEventEmitter} = require('react-native');
 const {verifyOtp} = require('../js/ios/services/signupApi');
 const Screen = require('../js/ios/screens/OtpVerification').default;

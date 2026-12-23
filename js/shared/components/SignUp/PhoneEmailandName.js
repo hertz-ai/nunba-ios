@@ -33,7 +33,7 @@ import CountryPicker from 'react-native-country-codes-picker';
 import resources from './translations';
 // iOS-only signup service (the Android signUp + OTP send is
 // native Java with no iOS counterpart yet — see js/ios/services/signupApi.js).
-import { registerStudent } from '../../../ios/services/signupApi';
+import { registerStudent, failureText } from '../../../ios/services/signupApi';
 
 // i18next is initialized here at module scope because this screen is the
 // entry point of the iOS signup flow and renders WITHOUT any sibling
@@ -225,10 +225,7 @@ const PhoneEmailandName = ({ navigation }) => {
       }
       proceedAfterSignup(phoneNumber, res.verification_method);
     } catch (e) {
-      alert(
-        'Could not reach the server. Check your connection and try again.\n' +
-          (e?.message || ''),
-      );
+      alert(failureText(e, 'Could not sign you up.'));
     } finally {
       setSubmitting(false);
     }
@@ -360,6 +357,9 @@ const PhoneEmailandName = ({ navigation }) => {
                   } else if (!userDetails && !studentPhone) {
                     alert('Enter valid Contact');
                     return;
+                  } else if (!userDetails && !countryCode) {
+                    alert('Select Country Code');
+                    return;
                   }
                   // The phone is restored with its country code already
                   // prepended; only prepend when entering fresh in the phone
@@ -490,6 +490,9 @@ const PhoneEmailandName = ({ navigation }) => {
                     return;
                   } else if (!studentPhone) {
                     alert('Enter valid Contact');
+                    return;
+                  } else if (!userDetails && !countryCode) {
+                    alert('Select Country Code');
                     return;
                   }
                   submitSignup(userDetails ? studentPhone : countryCode + studentPhone);

@@ -31,6 +31,17 @@ final class OnboardingModuleTests: XCTestCase {
     super.tearDown()
   }
 
+  // MARK: — openLogin
+
+  func test_openLogin_opensTheAppsOwnLoginLink() {
+    let previous = OnboardingModule.openURL
+    defer { OnboardingModule.openURL = previous }
+    var opened: [URL] = []
+    OnboardingModule.openURL = { opened.append($0) }
+    module.openLogin()
+    XCTAssertEqual(opened.map(\.absoluteString), ["nunba://login"])
+  }
+
   // MARK: — getUser_id
 
   func test_getUser_id_returnsEmptyStringWhenNotSet() {

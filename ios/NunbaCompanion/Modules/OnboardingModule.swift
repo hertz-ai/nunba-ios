@@ -26,6 +26,7 @@
 import Foundation
 import Security
 import React
+import UIKit
 
 @objc(OnboardingModule)
 final class OnboardingModule: NSObject {
@@ -115,6 +116,21 @@ final class OnboardingModule: NSObject {
   ) {
     Self.setPersistedUserId(userId.isEmpty ? nil : userId)
     resolve(["stored": true])
+  }
+
+  // MARK: — Sign in again
+
+  /// "Sign in" on the shared error banner, as Android's openLogin. The app's
+  /// own login link opens the SessionRelogin screen (App.tsx `linking`),
+  /// which sends a code only when the person asks for one.
+  static let loginURL = URL(string: "nunba://login")!
+  static var openURL: (URL) -> Void = { url in
+    DispatchQueue.main.async { UIApplication.shared.open(url) }
+  }
+
+  @objc(openLogin)
+  func openLogin() {
+    Self.openURL(Self.loginURL)
   }
 
   // MARK: — Account email
