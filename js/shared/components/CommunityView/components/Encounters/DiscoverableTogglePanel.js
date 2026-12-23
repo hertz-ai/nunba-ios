@@ -57,17 +57,18 @@ import {
 import { rfp } from '../../../../utils/responsiveFont';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import { bleEncounterApi } from '../../../../services/socialApi';
+import { requireSavedResponse } from '../../../../services/httpJson';
 
 const ACCENT = '#6C63FF';
 const ERR = '#ff6b6b';
 
-// socialApi returns error envelopes rather than throwing on HTTP failures.
-const requireSavedResponse = (result) => {
-  if (result?.success === false || result?.error || !result?.data) {
-    throw new Error(typeof result?.error === 'string'
-      ? result.error : 'Could not confirm the change with the server. Please retry.');
-  }
-  return result.data;
+// socialApi returns error envelopes rather than throwing on HTTP failures;
+// a saved setting must also come back with its new state.
+const SAVE_UNCONFIRMED = 'Could not confirm the change with the server. Please retry.';
+const requireSavedData = (result) => {
+  const data = requireSavedResponse(result, SAVE_UNCONFIRMED);
+  if (!data) throw new Error(SAVE_UNCONFIRMED);
+  return data;
 };
 const authRejected = (message) => /invalid or expired token|unauthorized|401/i.test(message);
 const AUTH_ERROR = 'The server rejected your login. Discoverable cannot be enabled until the connection to your account is restored.';
@@ -138,7 +139,7 @@ const DiscoverableTogglePanel = () => {
     setLoading(true);
     try {
       const result = await bleEncounterApi.getDiscoverable();
-      const data = requireSavedResponse(result);
+      const data = requireSavedData(result);
       if (!mounted.current) return;
       setEnabled(!!data.enabled);
       setExpiresAt(data.expires_at || null);
@@ -195,7 +196,7 @@ const DiscoverableTogglePanel = () => {
     setShareSaving(true);
     try {
       const result = await bleEncounterApi.setPersona({ interests_discoverable: next });
-      requireSavedResponse(result);
+      requireSavedData(result);
     } catch (_) {
       if (mounted.current) {
         setShareInterests(!next);
@@ -224,7 +225,7 @@ const DiscoverableTogglePanel = () => {
           enabled: next,
           age_claim_18: ageClaim,
         });
-        const data = requireSavedResponse(result);
+        const data = requireSavedData(result);
         if (!mounted.current) return;
         setEnabled(!!data.enabled);
         setExpiresAt(data.expires_at || null);
@@ -244,11 +245,7 @@ const DiscoverableTogglePanel = () => {
           msg.includes('JSON Parse error') ||
           msg.includes('Unexpected token') ||
           msg.includes('Unexpected character');
-        if (msg === 'consent_pending') {
-          setError('Allow this iPhone in Nunba desktop’s Privacy settings, then try again.');
-        } else if (msg === 'consent_denied') {
-          setError('This iPhone is blocked in Nunba desktop’s Privacy settings. Allow it there before retrying.');
-        } else if (authRejected(msg)) {
+        if (authRejected(msg)) {
           setError(AUTH_ERROR);
         } else if (msg.includes('429') || msg.includes('toggle limit')) {
           setRateLimited(true);

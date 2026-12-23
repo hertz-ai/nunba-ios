@@ -65,6 +65,7 @@ import {
 } from 'react-native-responsive-screen';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import { bleEncounterApi } from '../../../../services/socialApi';
+import { requireSavedResponse } from '../../../../services/httpJson';
 
 const ACCENT = '#6C63FF';
 const ERR = '#ff6b6b';
@@ -91,18 +92,17 @@ const DECLINE_REASONS = ['Not feeling it', 'Already met', 'Too late', 'Other'];
 const AUTO_CLOSE_SENT_MS = 1200;
 const AUTO_CLOSE_DECLINE_MS = 2000;
 
-// socialApi returns server error envelopes instead of throwing.
-const confirmIcebreakerResponse = (result) => {
-  if (!result || result.success === false || result.error) {
-    throw new Error(typeof result?.error === 'string'
-      ? result.error : 'The server could not complete this request. Please retry.');
-  }
-  return result.data || {};
-};
+// socialApi returns server error envelopes instead of throwing; an
+// icebreaker decline can answer with no data, so none is not an error here.
+const confirmIcebreakerResponse = (result) => requireSavedResponse(result) || {};
 
 // A backend without GPS icebreakers (HARTOS main before #147) looks the id
 // up as a BLE match and answers 404 "BLE match <id> not found".
 const isMatchNotFound = (message) => /not found/i.test(String(message || ''));
+// A central-tier node checks the cloud_capability consent before it looks
+// the match up and answers 403 "... cloud_capability consent ..."
+// (HARTOS icebreaker_service.draft_icebreaker).
+const isConsentRefused = (message) => /403|cloud_capability/i.test(String(message || ''));
 
 const IcebreakerDraftSheet = ({
   open, match, viewer, onClose, onSent, onOpenChat, onUnavailable,
@@ -121,6 +121,11 @@ const IcebreakerDraftSheet = ({
   onOpenChatRef.current = onOpenChat;
   const onUnavailableRef = useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
+  const matchRef = useRef(match);
+  matchRef.current = match;
+  // Each load gets a number; a reply for an older load (or after close or
+  // unmount) is dropped.
+  const loadSeq = useRef(0);
 
   useEffect(
     () => () => {
@@ -133,60 +138,68 @@ const IcebreakerDraftSheet = ({
     [],
   );
 
-  // Reset + fetch draft whenever the modal opens for a new match.
-  useEffect(() => {
-    if (!open || !match?.id) return;
-    let cancelled = false;
+  // The one draft load: run when the modal opens for a match, and by Retry.
+  const matchId = match?.id;
+  const matchKind = match?.kind;
+  const loadDraft = useCallback(async () => {
+    if (!matchId) return;
+    const seq = ++loadSeq.current;
+    const stale = () => seq !== loadSeq.current || !mounted.current;
     setState(STATE.LOADING);
     setError(null);
     setDrafts([]);
     setSelectedIdx(0);
     setEditedText('');
     setRationale('');
-    (async () => {
-      try {
-        const result = await bleEncounterApi.draftIcebreaker(match.id, match.kind);
-        if (cancelled || !mounted.current) return;
-        const data = confirmIcebreakerResponse(result);
-        // Already broke the ice with them: the chat is the next step,
-        // not a second opener.
-        if (data.conversation_id && typeof onOpenChatRef.current === 'function') {
-          onOpenChatRef.current(data.conversation_id);
-          return;
-        }
-        const list = [data.draft, ...(Array.isArray(data.alt_drafts) ? data.alt_drafts : [])]
-          .filter((s) => typeof s === 'string' && s.length > 0)
-          .slice(0, 3);
-        if (list.length === 0) {
-          setError('No draft returned.');
-          setState(STATE.ERROR);
-          return;
-        }
-        setDrafts(list);
-        setSelectedIdx(0);
-        setEditedText(list[0]);
-        setRationale(typeof data.rationale === 'string' ? data.rationale : '');
-        setState(STATE.READY);
-      } catch (e) {
-        if (cancelled || !mounted.current) return;
-        const msg = e?.message || 'Failed to load draft';
-        // A GPS match this backend cannot draft for: the caller falls back
-        // to the plain chat it had before Break the ice.
-        if (match.kind === 'proximity' && isMatchNotFound(msg)
-            && typeof onUnavailableRef.current === 'function') {
-          onUnavailableRef.current(match);
-          return;
-        }
-        setError(msg.includes('403') || msg.includes('cloud_capability')
-          ? 'Cloud drafting is consent-gated. Grant cloud_capability in Privacy settings.'
-          : `Couldn't load draft: ${msg}`);
-        setState(STATE.ERROR);
+    try {
+      const result = await bleEncounterApi.draftIcebreaker(matchId, matchKind);
+      if (stale()) return;
+      const data = confirmIcebreakerResponse(result);
+      // Already broke the ice with them: the chat is the next step,
+      // not a second opener.
+      if (data.conversation_id && typeof onOpenChatRef.current === 'function') {
+        onOpenChatRef.current(data.conversation_id);
+        return;
       }
-    })();
+      const list = [data.draft, ...(Array.isArray(data.alt_drafts) ? data.alt_drafts : [])]
+        .filter((t) => typeof t === 'string' && t.length > 0)
+        .slice(0, 3);
+      if (list.length === 0) {
+        setError('No draft returned.');
+        setState(STATE.ERROR);
+        return;
+      }
+      setDrafts(list);
+      setSelectedIdx(0);
+      setEditedText(list[0]);
+      setRationale(typeof data.rationale === 'string' ? data.rationale : '');
+      setState(STATE.READY);
+    } catch (e) {
+      if (stale()) return;
+      const msg = e?.message || 'Failed to load draft';
+      const consentRefused = isConsentRefused(msg);
+      // A GPS match this backend cannot draft for (no GPS icebreakers, or
+      // drafting refused for consent): the caller falls back to the plain
+      // chat it had before Break the ice, which needs no consent.
+      if (matchKind === 'proximity' && (isMatchNotFound(msg) || consentRefused)
+          && typeof onUnavailableRef.current === 'function') {
+        onUnavailableRef.current(matchRef.current);
+        return;
+      }
+      setError(consentRefused
+        ? 'Cloud drafting is consent-gated. Grant cloud_capability in Privacy settings.'
+        : `Couldn't load draft: ${msg}`);
+      setState(STATE.ERROR);
+    }
+  }, [matchId, matchKind]);
+
+  useEffect(() => {
+    if (!open || !matchId) return undefined;
+    loadDraft();
     return () => {
-      cancelled = true;
+      loadSeq.current += 1;
     };
-  }, [open, match?.id, match?.kind]);
+  }, [open, matchId, loadDraft]);
 
   // Per F2 web: WAMP subscribe goes here — RN parity gated on #407.
   // Once AutobahnConnectionManager subscribes to
@@ -269,46 +282,6 @@ const IcebreakerDraftSheet = ({
     [match, scheduleAutoClose],
   );
 
-  const handleRetry = useCallback(() => {
-    // Re-trigger the load effect by toggling a dependency: simplest
-    // way is to ask parent to reopen.  But we can also re-run the
-    // fetch inline by setting state to LOADING and replaying logic.
-    // Keep it simple: reset to LOADING and let useEffect re-fetch on
-    // next render via a parent open=false→true cycle.  For inline
-    // retry, just re-fire the draft call here.
-    if (!match?.id) return;
-    setState(STATE.LOADING);
-    setError(null);
-    bleEncounterApi
-      .draftIcebreaker(match.id, match.kind)
-      .then((result) => {
-        if (!mounted.current) return;
-        const data = confirmIcebreakerResponse(result);
-        if (data.conversation_id && typeof onOpenChatRef.current === 'function') {
-          onOpenChatRef.current(data.conversation_id);
-          return;
-        }
-        const list = [data.draft, ...(Array.isArray(data.alt_drafts) ? data.alt_drafts : [])]
-          .filter((s) => typeof s === 'string' && s.length > 0)
-          .slice(0, 3);
-        if (list.length === 0) {
-          setError('No draft returned.');
-          setState(STATE.ERROR);
-          return;
-        }
-        setDrafts(list);
-        setSelectedIdx(0);
-        setEditedText(list[0]);
-        setRationale(typeof data.rationale === 'string' ? data.rationale : '');
-        setState(STATE.READY);
-      })
-      .catch((e) => {
-        if (!mounted.current) return;
-        setError(e?.message || 'Retry failed');
-        setState(STATE.ERROR);
-      });
-  }, [match]);
-
   const handleClose = useCallback(() => {
     if (closeTimer.current) clearTimeout(closeTimer.current);
     if (onClose) onClose();
@@ -359,8 +332,9 @@ const IcebreakerDraftSheet = ({
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={[styles.button, styles.primaryButton]}
-                  onPress={handleRetry}
+                  onPress={loadDraft}
                   accessibilityRole="button"
+                  testID="icebreaker-retry"
                 >
                   <Text style={styles.primaryButtonText}>Retry</Text>
                 </TouchableOpacity>

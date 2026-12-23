@@ -175,18 +175,32 @@ const run = async ({ interactive }) => {
     // is Off" on screen while every further tap is a silent no-op.  Seed the
     // first position with a one-shot read that may use a fresh cached fix,
     // and bound it so a missing fix becomes a visible, retryable error.
-    Geolocation.getCurrentPosition(
-      onFix,
-      (error) => {
-        if (useEncounterStore.getState().isTracking) return; // the watch already has a fix
-        fail(error);
-      },
-      {
-        enableHighAccuracy: precise,
-        timeout: FIRST_FIX_TIMEOUT_MS,
-        maximumAge: FIRST_FIX_MAX_AGE_MS,
-      },
-    );
+    //
+    // A precise read asks GPS alone, and indoors GPS has no fix: it times out
+    // although the phone's network (Wi-Fi / cell) location has one, and
+    // Enable Location said "Location unavailable" (measured 2026-11-16,
+    // OnePlus 9R, Android 14: gps last location=null, network +-100 m).  So a
+    // timed-out precise read tries the network once before it counts as a
+    // failure; Encounters needs nearby, not metres.
+    const firstFix = (highAccuracy) =>
+      Geolocation.getCurrentPosition(
+        onFix,
+        (error) => {
+          if (generation !== tracker.generation) return;
+          if (useEncounterStore.getState().isTracking) return; // the watch already has a fix
+          if (highAccuracy && error && error.code === TIMEOUT) {
+            firstFix(false);
+            return;
+          }
+          fail(error);
+        },
+        {
+          enableHighAccuracy: highAccuracy,
+          timeout: FIRST_FIX_TIMEOUT_MS,
+          maximumAge: FIRST_FIX_MAX_AGE_MS,
+        },
+      );
+    firstFix(precise);
 
     const doPing = async () => {
       if (!(await signedIn())) {
