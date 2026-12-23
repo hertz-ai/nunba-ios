@@ -299,7 +299,11 @@ const WhatsAppGatewayPair = ({ channelName, navigation }) => {
 const QRScannerScreen = () => {
   const navigation = useNavigation();
   const route = useRoute();
-  const { channel, channelName, isGatewayQr } = route.params || {};
+  const { channel, channelName } = route.params || {};
+  // How the channel links comes from HARTOS's catalog, which
+  // ChannelSetupScreen reads too, not from the channel's name.
+  const isGatewayQr =
+    useChannelStore((s) => s.catalog?.[channel]?.auth_method) === 'gateway_qr';
 
   const verifyPairCode = useChannelStore((s) => s.verifyPairCode);
   const fetchBindings = useChannelStore((s) => s.fetchBindings);
