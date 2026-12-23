@@ -26,6 +26,7 @@
 import Foundation
 import Security
 import React
+import UIKit
 
 @objc(OnboardingModule)
 final class OnboardingModule: NSObject {
@@ -34,6 +35,10 @@ final class OnboardingModule: NSObject {
 
   static let userIdDefaultsKey = "com.hertzai.nunbacompanion.userId"
   static let accessTokenKeychainAccount = "com.hertzai.nunbacompanion.accessToken"
+  static let pageStateDefaultsKey = "com.hertzai.nunbacompanion.pageState"
+  static let studentNameDefaultsKey = "com.hertzai.nunbacompanion.studentName"
+  static let studentEmailDefaultsKey = "com.hertzai.nunbacompanion.studentEmail"
+  static let studentPhoneDefaultsKey = "com.hertzai.nunbacompanion.studentPhone"
 
   // ─── React Native bridge requirements ──────────────────────────
 
@@ -113,6 +118,34 @@ final class OnboardingModule: NSObject {
     resolve(["stored": true])
   }
 
+  // MARK: — Sign in again
+
+  /// "Sign in" on the shared error banner, as Android's openLogin. The app's
+  /// own login link opens the SessionRelogin screen (App.tsx `linking`),
+  /// which sends a code only when the person asks for one.
+  static let loginURL = URL(string: "nunba://login")!
+  static var openURL: (URL) -> Void = { url in
+    DispatchQueue.main.async { UIApplication.shared.open(url) }
+  }
+
+  @objc(openLogin)
+  func openLogin() {
+    Self.openURL(Self.loginURL)
+  }
+
+  // MARK: — Account email
+
+  /// The verified account email, as Android's getAccountEmail answers
+  /// LOGGED_IN_EMAIL: the vendored services/socialAuth.js sends it with the
+  /// account token to /api/social/auth/link-hevolve for the HARTOS social
+  /// token (kept in memory there, never stored). The OTP screen stores the
+  /// email varify_otp returned through createStudentNameAndEmail. "" when
+  /// none is stored, as on Android.
+  @objc(getAccountEmail:)
+  func getAccountEmail(_ callback: @escaping RCTResponseSenderBlock) {
+    callback([UserDefaults.standard.string(forKey: Self.studentEmailDefaultsKey) ?? ""])
+  }
+
   // MARK: — WAMP publish bridge
 
   /// publishToWamp(topic, payload) — JS calls this from computePolicy.js
@@ -175,5 +208,72 @@ final class OnboardingModule: NSObject {
   ) {
     AutobahnConnectionManager.shared.unsubscribeCommunity(communityId: communityId)
     resolve(["unsubscribed": true])
+  }
+
+  // MARK: — Signup page-state persistence
+
+  /// SignUpCombined.js persists its in-progress signup navigation state
+  /// via createPageState(json) and restores it via getPageState(callback)
+  /// on mount. iOS sibling of the Android createPageState/getPageState
+  /// pair. The payload is non-sensitive navigation JSON → UserDefaults.
+  ///
+  /// Without these, OnboardingModule.getPageState was `undefined` on iOS,
+  /// the JS call threw, the screen's `isReady` gate never flipped, and
+  /// SignUpCombined rendered `null` (blank screen) — see review of the
+  /// iOS port.
+  @objc(createPageState:)
+  func createPageState(_ state: String) {
+    if state.isEmpty {
+      UserDefaults.standard.removeObject(forKey: Self.pageStateDefaultsKey)
+    } else {
+      UserDefaults.standard.set(state, forKey: Self.pageStateDefaultsKey)
+    }
+  }
+
+  /// Returns the persisted signup page state JSON, or "" when none has
+  /// been stored yet. JS treats the empty string as "no saved state".
+  @objc(getPageState:)
+  func getPageState(_ callback: @escaping RCTResponseSenderBlock) {
+    let state = UserDefaults.standard.string(forKey: Self.pageStateDefaultsKey) ?? ""
+    callback([state])
+  }
+
+  // MARK: — Signup name/email/phone persistence
+
+  /// PhoneEmailandName.js persists the entered signup details via
+  /// createStudentNameAndEmail(name, email, phone) on Submit and restores
+  /// them via getStudentNameAndEmail(callback) on mount. iOS sibling of
+  /// the Android createStudentNameAndEmail/getStudentNameAndEmail pair.
+  /// The payload is non-sensitive onboarding input → UserDefaults.
+  ///
+  /// Without these, the JS guard skipped the save entirely on iOS, so
+  /// re-opening the signup form lost the user's entered details.
+  @objc(createStudentNameAndEmail:email:phone:)
+  func createStudentNameAndEmail(_ name: String, email: String, phone: String) {
+    let defaults = UserDefaults.standard
+    setOrClear(name, key: Self.studentNameDefaultsKey, in: defaults)
+    setOrClear(email, key: Self.studentEmailDefaultsKey, in: defaults)
+    setOrClear(phone, key: Self.studentPhoneDefaultsKey, in: defaults)
+  }
+
+  /// Returns the persisted [name, email, phone] to the JS callback. Each
+  /// slot is NSNull (→ JS `null`) when nothing has been stored, because
+  /// the JS restore handler keys off `value != null` per field.
+  @objc(getStudentNameAndEmail:)
+  func getStudentNameAndEmail(_ callback: @escaping RCTResponseSenderBlock) {
+    let defaults = UserDefaults.standard
+    callback([
+      defaults.string(forKey: Self.studentNameDefaultsKey) ?? NSNull(),
+      defaults.string(forKey: Self.studentEmailDefaultsKey) ?? NSNull(),
+      defaults.string(forKey: Self.studentPhoneDefaultsKey) ?? NSNull(),
+    ])
+  }
+
+  private func setOrClear(_ value: String, key: String, in defaults: UserDefaults) {
+    if value.isEmpty {
+      defaults.removeObject(forKey: key)
+    } else {
+      defaults.set(value, forKey: key)
+    }
   }
 }

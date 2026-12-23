@@ -31,6 +31,17 @@ final class OnboardingModuleTests: XCTestCase {
     super.tearDown()
   }
 
+  // MARK: — openLogin
+
+  func test_openLogin_opensTheAppsOwnLoginLink() {
+    let previous = OnboardingModule.openURL
+    defer { OnboardingModule.openURL = previous }
+    var opened: [URL] = []
+    OnboardingModule.openURL = { opened.append($0) }
+    module.openLogin()
+    XCTAssertEqual(opened.map(\.absoluteString), ["nunba://login"])
+  }
+
   // MARK: — getUser_id
 
   func test_getUser_id_returnsEmptyStringWhenNotSet() {
@@ -125,6 +136,29 @@ final class OnboardingModuleTests: XCTestCase {
     let exp = expectation(description: "callback fires")
     module.getAccessToken { args in
       XCTAssertEqual((args ?? [])[0] as? String, "xctest.bearer.token")
+      exp.fulfill()
+    }
+    wait(for: [exp], timeout: 1.0)
+  }
+
+  // MARK: — getAccountEmail (services/socialAuth.js sends it to link-hevolve)
+
+  func test_getAccountEmail_returnsTheEmailTheOtpScreenStored() {
+    module.createStudentNameAndEmail("Demo", email: "demo@example.test", phone: "9000000000")
+    defer { module.createStudentNameAndEmail("", email: "", phone: "") }
+    let exp = expectation(description: "callback fires")
+    module.getAccountEmail { args in
+      XCTAssertEqual((args ?? [])[0] as? String, "demo@example.test")
+      exp.fulfill()
+    }
+    wait(for: [exp], timeout: 1.0)
+  }
+
+  func test_getAccountEmail_isEmptyWhenNoneStored() {
+    module.createStudentNameAndEmail("", email: "", phone: "")
+    let exp = expectation(description: "callback fires")
+    module.getAccountEmail { args in
+      XCTAssertEqual((args ?? [])[0] as? String, "")
       exp.fulfill()
     }
     wait(for: [exp], timeout: 1.0)

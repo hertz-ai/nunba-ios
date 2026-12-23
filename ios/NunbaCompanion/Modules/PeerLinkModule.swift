@@ -39,7 +39,7 @@
 //    getStatus()                            → connection state dict
 //    getDiscoveredPeers()                  → array of peer dicts
 //    isReady()                              → bool — handshake complete
-//    getApiBase()                           → string URL of best peer
+//    getApiBase()                           → {url, source, credential?}
 //
 
 import Foundation
@@ -95,6 +95,7 @@ final class PeerLinkModule: NSObject {
   /// 2026-06-04; see PeerLinkDiscovery.swift + HARTOS/docs/architecture/
   /// peer_discovery_spec.md.
   private var discoveredPeers: [Peer] = []
+  private let discoveryLock = NSLock()
 
   /// LAN discovery instance.  Lazily created so the UDP socket isn't
   /// bound until JS calls start().  Lifetime tied to PeerLinkModule.shared.
@@ -102,6 +103,8 @@ final class PeerLinkModule: NSObject {
 
   struct Peer {
     let address: String
+    let backendUrl: String
+    let seenAt: Date
     let wsPort: Int
     let wsUrl: String
     let method: String  // "UDP_BEACON" | "MDNS" | "GOSSIP" | "CLOUD"
@@ -131,9 +134,12 @@ final class PeerLinkModule: NSObject {
 
     // Cloud peer is always available; populate it so getDiscoveredPeers
     // returns at least one option even if local discovery is silent.
+    discoveryLock.lock()
     if !discoveredPeers.contains(where: { $0.method == "CLOUD" }) {
       discoveredPeers.append(Peer(
         address: Self.cloudFallbackURL.host ?? "azurekong.hertzai.com",
+        backendUrl: Self.cloudFallbackURL.absoluteString,
+        seenAt: Date(),
         wsPort: 8445,
         wsUrl: Self.cloudFallbackWS.absoluteString,
         method: "CLOUD",
@@ -141,6 +147,7 @@ final class PeerLinkModule: NSObject {
       ))
     }
 
+    discoveryLock.unlock()
     state = .connecting
 
     // 2026-06-04: real LAN discovery (was Phase-2 TODO).  Listens on
@@ -154,17 +161,14 @@ final class PeerLinkModule: NSObject {
       let d = PeerLinkDiscovery(ownNodeId: nodeId)
       d.onPeerDiscovered = { [weak self] peer in
         guard let self = self else { return }
-        let wsUrl = peer.wsUrl
-        let already = self.discoveredPeers.contains { $0.address == peer.address }
-        if !already {
-          self.discoveredPeers.insert(Peer(
-            address: peer.address,
-            wsPort: peer.wsPort,
-            wsUrl: wsUrl,
-            method: "UDP_BEACON",
-            trustLevel: "SAME_USER"
-          ), at: 0)
-        }
+        self.discoveryLock.lock()
+        self.discoveredPeers.removeAll { $0.address == peer.address && $0.method != "CLOUD" }
+        self.discoveredPeers.insert(Peer(
+          address: peer.address, backendUrl: peer.backendUrl, seenAt: Date(),
+          wsPort: peer.wsPort, wsUrl: peer.wsUrl,
+          method: "UDP_BEACON", trustLevel: "PEER"
+        ), at: 0)
+        self.discoveryLock.unlock()
       }
       d.start()
       discovery = d
@@ -538,9 +542,13 @@ final class PeerLinkModule: NSObject {
     _ resolve: @escaping RCTPromiseResolveBlock,
     rejecter reject: @escaping RCTPromiseRejectBlock
   ) {
-    let arr = discoveredPeers.map { p in
+    discoveryLock.lock()
+    let peers = discoveredPeers
+    discoveryLock.unlock()
+    let arr = peers.map { p in
       [
         "address": p.address,
+        "backendUrl": p.backendUrl,
         "wsPort": p.wsPort,
         "wsUrl": p.wsUrl,
         "method": p.method,
@@ -563,14 +571,12 @@ final class PeerLinkModule: NSObject {
     _ resolve: @escaping RCTPromiseResolveBlock,
     rejecter reject: @escaping RCTPromiseRejectBlock
   ) {
-    // Prefer the connected peer; fall back to cloud.
-    if let url = ws?.originalRequest?.url?.absoluteString, !url.isEmpty {
-      let httpUrl = url.replacingOccurrences(of: "ws://", with: "http://")
-                       .replacingOccurrences(of: "wss://", with: "https://")
-      resolve(httpUrl)
-    } else {
-      resolve(Self.cloudFallbackURL.absoluteString)
-    }
+    // Start discovery even when JS has not opened a WebSocket session.
+    if state == .idle { start({ _ in }, rejecter: { _, _, _ in }) }
+    // Social calls carry the person's sign-in, so they go to the cloud until
+    // the iPhone is paired with a desktop by its pairing code (review of #2:
+    // no typed address, and a discovery beacon is never enough).
+    resolve(["url": Self.cloudFallbackURL.absoluteString, "source": "cloud"])
   }
 
   // MARK: — Test affordances (DEBUG-only — Release builds skip these)

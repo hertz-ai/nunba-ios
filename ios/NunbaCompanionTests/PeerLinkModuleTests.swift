@@ -112,7 +112,10 @@ final class PeerLinkModuleTests: XCTestCase {
   func test_getApiBase_returnsCloudFallbackWhenNotConnected() {
     let exp = expectation(description: "")
     module.getApiBase({ result in
-      let url = result as? String ?? ""
+      let resolution = result as? [String: Any] ?? [:]
+      let url = resolution["url"] as? String ?? ""
+      XCTAssertEqual(resolution["source"] as? String, "cloud")
+      XCTAssertNil(resolution["credential"])
       XCTAssertTrue(url.contains("azurekong.hertzai.com"),
                     "Should fall back to cloud URL when no peer is connected")
       exp.fulfill()
@@ -217,5 +220,27 @@ final class PeerLinkModuleTests: XCTestCase {
 
   func test_requiresMainQueueSetup_isFalse() {
     XCTAssertFalse(PeerLinkModule.requiresMainQueueSetup())
+  }
+
+  /// Review of #2: a desktop address typed into an older build must not
+  /// receive the person's sign-in after an update.
+  func test_getApiBase_isTheCloudEvenWithAnAddressSavedByAnOlderBuild() {
+    let oldKey = "com.hertzai.nunbacompanion.desktopEndpoint"
+    let previousUser = OnboardingModule.persistedUserId()
+    OnboardingModule.setPersistedUserId("review-test-user")
+    UserDefaults.standard.set("http://192.168.1.4:5000", forKey: oldKey)
+    defer {
+      UserDefaults.standard.removeObject(forKey: oldKey)
+      OnboardingModule.setPersistedUserId(previousUser)
+    }
+    let exp = expectation(description: "getApiBase")
+    module.getApiBase({ result in
+      let answer = result as? [String: Any] ?? [:]
+      XCTAssertEqual(answer["source"] as? String, "cloud")
+      XCTAssertEqual(answer["url"] as? String, PeerLinkModule.cloudFallbackURL.absoluteString)
+      XCTAssertNil(answer["credential"])
+      exp.fulfill()
+    }, rejecter: { _, _, _ in XCTFail("getApiBase never rejects") })
+    wait(for: [exp], timeout: 2.0)
   }
 }
