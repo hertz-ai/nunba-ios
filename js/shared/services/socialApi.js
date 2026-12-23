@@ -867,12 +867,6 @@ export const channelsApi = {
   // state; whatsappPairCode mints the "Link with phone number" code.
   whatsappStatus: () => get('/channels/whatsapp/qr', { _t: Date.now() }),
   whatsappPairCode: (phone) => post('/channels/whatsapp/pair-code', { phone }),
-  // Real send/receive over the same session. sinceTs is a unix-seconds
-  // cursor for incremental polling (omit for the full recent buffer).
-  whatsappMessages: (sinceTs) => get('/channels/whatsapp/messages', {
-    _t: Date.now(), ...(sinceTs ? { since_ts: sinceTs } : {}),
-  }),
-  whatsappSend: (to, text) => post('/channels/whatsapp/send', { to, text }),
   presence: () => get('/channels/presence'),
   conversationHistory: (params) => _mapData(
     get('/channels/conversations', channelHistoryParams(params)), channelEntryForUi),

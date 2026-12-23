@@ -17,7 +17,10 @@ import {
 } from 'react-native-responsive-screen';
 import i18next from 'i18next';
 
-import { verifyOtp, isVerifySuccess, sendLoginOtp } from '../services/signupApi';
+import {
+  verifyOtp, isVerifySuccess, sendLoginOtp, failureText, needsSecondCheck,
+} from '../services/signupApi';
+import AdminSecondCheck from './AdminSecondCheck';
 
 const { OnboardingModule } = NativeModules;
 
@@ -37,19 +40,22 @@ const OtpVerification = ({ navigation, route, rootNavigation }) => {
   const [otp, setOtp] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // Session-expiry re-login (App.tsx's re-login handler) reuses this
+  // Session-expiry re-login (the error banner's "Sign in") reuses this
   // same screen as a plain top-level route — no rootNavigation prop, no
   // signup account to create. Verifying just refreshes the token in place.
   const isRelogin = params.mode === 'relogin';
-  const [savedIdentifier, setSavedIdentifier] = useState(null);
+  // Where this screen sent a code: null until the person asked for one.
+  const [sentTo, setSentTo] = useState(null);
+  // Set when an admin or business account still has its second check to do.
+  const [secondCheck, setSecondCheck] = useState(null);
   const [loginIdentifier, setLoginIdentifier] = useState('');
   const [loginError, setLoginError] = useState('');
-  const identifier = routeIdentifier || savedIdentifier;
+  const identifier = routeIdentifier || sentTo;
   useEffect(() => {
     if (!isRelogin || routeIdentifier) return;
     let active = true;
     OnboardingModule.getStudentNameAndEmail((_name, email, phone) => {
-      if (active) setSavedIdentifier(phone || email || null);
+      if (active) setLoginIdentifier((typed) => typed || phone || email || '');
     });
     return () => { active = false; };
   }, [isRelogin, routeIdentifier]);
@@ -70,7 +76,7 @@ const OtpVerification = ({ navigation, route, rootNavigation }) => {
       setResendSeconds(30);
       Alert.alert('Code requested', 'Check your email inbox and spam folder. Use the most recent code.');
     } catch (error) {
-      Alert.alert('Could not request a code', 'Please try again in a moment.');
+      Alert.alert('Could not request a code', failureText(error, 'No new code was sent.'));
     } finally {
       setBusy(false);
     }
@@ -111,7 +117,10 @@ const OtpVerification = ({ navigation, route, rootNavigation }) => {
         if (typeof OnboardingModule?.setUser_id === 'function' && res.user_id != null) {
           await OnboardingModule.setUser_id(String(res.user_id));
         }
-        if (typeof OnboardingModule?.createStudentNameAndEmail === 'function') {
+        const adminCheck = needsSecondCheck(res);
+        // Without an email in the answer there is none to store: keep the
+        // saved profile, as Android does.
+        if (!adminCheck && typeof OnboardingModule?.createStudentNameAndEmail === 'function') {
           OnboardingModule.createStudentNameAndEmail(
             res.name ?? params.name ?? '',
             res.email_address ?? params.email ?? '',
@@ -120,14 +129,12 @@ const OtpVerification = ({ navigation, route, rootNavigation }) => {
         }
         // The social login (services/socialAuth.js, shared with Android) is
         // bound to the account token, so the new token starts a fresh
-        // exchange on the next social call; App.tsx's re-login handler
-        // re-arms on this event.
+        // exchange on the next social call.
         try { DeviceEventEmitter.emit('authChanged'); } catch (_) {}
         const goToApp = () => {
           if (isRelogin) {
-            // Registered as a top-level App.tsx route (see the re-login
-            // handler) — this screen's own `navigation` IS the shared stack,
-            // so just return to whatever screen 401'd instead of resetting.
+            // Registered as a top-level App.tsx route — this screen's own
+            // `navigation` IS the shared stack, so just return to whatever screen 401'd instead of resetting.
             if (navigation?.canGoBack?.()) {
               navigation.goBack();
             } else if (typeof navigation?.reset === 'function') {
@@ -148,6 +155,15 @@ const OtpVerification = ({ navigation, route, rootNavigation }) => {
             );
           }
         };
+        if (adminCheck) {
+          // An email-verified login has no phone to fill in unless the server
+          // names it.
+          setSecondCheck({
+            phone: String(phone).includes('@') ? '' : phone,
+            onDone: goToApp,
+          });
+          return;
+        }
         Alert.alert(
           'Verified',
           isRelogin ? 'You are signed back in.' : 'You are signed up.',
@@ -158,14 +174,14 @@ const OtpVerification = ({ navigation, route, rootNavigation }) => {
         alert(res.detail || 'Verification failed. Please try again.');
       }
     } catch (e) {
-      alert(
-        'Could not verify the code. Check your connection and try again.\n' +
-          (e?.message || ''),
-      );
+      // A wrong or expired code can come back as an HTTP error too.
+      alert(failureText(e, 'Could not verify the code.'));
     } finally {
       setBusy(false);
     }
   };
+
+  if (secondCheck) return <AdminSecondCheck {...secondCheck} />;
 
   if (isRelogin && !identifier) {
     const requestCode = async () => {
@@ -174,9 +190,9 @@ const OtpVerification = ({ navigation, route, rootNavigation }) => {
       setLoginError('');
       try {
         await sendLoginOtp(loginIdentifier.trim());
-        setSavedIdentifier(loginIdentifier.trim());
+        setSentTo(loginIdentifier.trim());
         setResendSeconds(30);
-      } catch (_) { setLoginError('Could not send a code. Check your connection and try again.'); }
+      } catch (error) { setLoginError(failureText(error, 'Could not send a code.')); }
       finally { setBusy(false); }
     };
     return (
