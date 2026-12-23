@@ -43,8 +43,9 @@ import {
   createNavigationContainerRef,
 } from '@react-navigation/native';
 import {createNativeStackNavigator} from '@react-navigation/native-stack';
-import {sendLoginOtp, isCompleteSession} from './js/ios/services/signupApi';
+import {isCompleteSession} from './js/ios/services/signupApi';
 import deepLinkService from './js/shared/services/deepLinkService';
+import ApiErrorBanner from './js/shared/components/shared/ApiErrorBanner';
 
 // ─── Vendored screens (all from js/shared/components/CommunityView/screens) ──
 // Import lazily so a single import-time error in one screen doesn't crash the
@@ -149,7 +150,7 @@ const InstitutionSignupScreen     = lazy(() => import('./js/shared/components/Co
 // Auth flow screens (Phase 4 — initial route when no token)
 const SignUpCombined              = lazy(() => import('./js/shared/components/SignUp/SignUpCombined'));
 // Reused (mode: 'relogin') as a top-level route when a stored access_token
-// has expired — see the re-login handler below. Registered here
+// has expired — opened by the error banner's "Sign in". Registered here
 // (rather than only inside SignUpCombined's independent nav tree) so it
 // can navigate.goBack() to whatever screen actually hit the 401.
 const OtpVerification              = lazy(() => import('./js/ios/screens/OtpVerification'));
@@ -465,66 +466,6 @@ function App(): React.JSX.Element {
     deepLinkService.setAuthenticated(isAuthed);
   }, [isAuthed]);
 
-  // Global session-expiry handler. The vendored services/apiFailure.js (the
-  // one failure reporter, shared with Android) emits 'ApiError' for every
-  // failed call. A 401 that reaches it already went through socialAuth.js's
-  // Hevolve -> HARTOS exchange (and a desktop's 401 was replayed on the
-  // cloud), so it means the account token itself has expired and only a
-  // fresh login OTP helps. Android answers the same event with the banner's
-  // "Sign in" (OnboardingModule.openLogin -> LoginActivity); iOS does not
-  // mount that banner, so this shell opens the OTP re-login screen instead.
-  useEffect(() => {
-    let handling = false;
-    let lastHandledAt = 0;
-    const authChangedSub = DeviceEventEmitter.addListener('authChanged', () => {
-      lastHandledAt = 0;
-    });
-    const sub = DeviceEventEmitter.addListener('ApiError', async (payload: any) => {
-      if (payload?.status !== 401) return;
-      // A burst of parallel 401s (several screens' GETs at once) starts one
-      // re-login; 'authChanged' (a fresh token) re-arms it at once.
-      const now = Date.now();
-      if (handling || now - lastHandledAt < 10000) return;
-      handling = true;
-      lastHandledAt = now;
-      try {
-        const m = NativeModules.OnboardingModule;
-        const [, email, phone] =
-          typeof m?.getStudentNameAndEmail === 'function'
-            ? await new Promise<[string | null, string | null, string | null]>(
-                resolve => {
-                  m.getStudentNameAndEmail((nm: any, em: any, ph: any) =>
-                    resolve([nm, em, ph]),
-                  );
-                },
-              )
-            : [null, null, null];
-
-        const identifier = phone || email;
-        if (!identifier) {
-          if (navigationRef.isReady()) navigationRef.navigate('SessionRelogin', {mode: 'relogin'});
-          return;
-        }
-        await sendLoginOtp(identifier);
-        if (navigationRef.isReady()) {
-          navigationRef.navigate('SessionRelogin', {
-            identifier,
-            mode: 'relogin',
-          });
-        }
-      } catch (_) {
-        // Best-effort — the same 401 will just fire 'ApiError' again
-        // on the user's next action.
-      } finally {
-        handling = false;
-      }
-    });
-    return () => {
-      sub.remove();
-      authChangedSub.remove();
-    };
-  }, []);
-
   if (!authReady) {
     return (
       <SafeAreaView style={styles.root}>
@@ -662,6 +603,10 @@ function App(): React.JSX.Element {
         <Stack.Screen name="Autopilot" component={withGuards(AutopilotScreen, 'Autopilot')} />
         <Stack.Screen name="InstitutionSignup" component={withGuards(InstitutionSignupScreen, 'InstitutionSignup')} options={{presentation: 'modal'}} />
       </Stack.Navigator>
+      {/* As CommunityView does on Android. Its "Sign in" on an expired
+          session calls OnboardingModule.openLogin, which opens SessionRelogin;
+          no code is sent until the person asks for one there. */}
+      <ApiErrorBanner />
     </NavigationContainer>
   );
 }

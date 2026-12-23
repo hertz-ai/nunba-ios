@@ -300,10 +300,10 @@ const QRScannerScreen = () => {
   const navigation = useNavigation();
   const route = useRoute();
   const { channel, channelName } = route.params || {};
-  // ChannelSetupScreen is vendored verbatim from Android, which does not
-  // pass isGatewayQr. WhatsApp is the only gateway_qr channel (HARTOS
-  // _start_gateway_qr_pair_push), so the channel key decides it here.
-  const isGatewayQr = route.params?.isGatewayQr ?? channel === 'whatsapp';
+  // How the channel links comes from HARTOS's catalog, which
+  // ChannelSetupScreen reads too, not from the channel's name.
+  const isGatewayQr =
+    useChannelStore((s) => s.catalog?.[channel]?.auth_method) === 'gateway_qr';
 
   const verifyPairCode = useChannelStore((s) => s.verifyPairCode);
   const fetchBindings = useChannelStore((s) => s.fetchBindings);
