@@ -320,6 +320,10 @@ const LiquidOverlay = () => {
         user_id: userId,
         conversation_id: convId,
         casual_conv: !agentPromptId,
+        // A typed turn wants a typed answer.  With no media_mode the bundled
+        // desktop answers as 'audio': it speaks the reply on the desktop and
+        // folds the singing line into a recipe's search words.
+        media_mode: 'text',
       };
       if (agentPromptId) {
         payload.prompt_id = agentPromptId;

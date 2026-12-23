@@ -128,6 +128,9 @@ test('no first fix in time is a visible error and Enable Location works again', 
   grantFine();
   await act(async () => hook.startTracking());
   await act(async () => seed()[1]({code: 3, message: 'Location request timed out'}));
+  // A timed-out precise read retries once with network location first.
+  expect(Alert.alert).not.toHaveBeenCalled();
+  await act(async () => Geolocation.getCurrentPosition.mock.calls[1][1]({code: 3, message: 'Location request timed out'}));
   expect(Alert.alert).toHaveBeenCalledWith('Location unavailable', expect.stringMatching(/couldn't get your location/i));
   expect(Geolocation.clearWatch).toHaveBeenCalledWith(7);
   expect(store.getState().isTracking).toBe(false);

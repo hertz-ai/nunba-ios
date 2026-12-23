@@ -15,14 +15,18 @@ let CHAT_BASE_URL = 'https://mailer.hertzai.com';
   } catch (_) {}
 })();
 
+// {url, source} from ONE resolver read: reading the source separately
+// (getLastSource) gives null when invalidateCache() ran in between
+// (apiFailure does on any 5xx or network failure), and a LAN turn then lost
+// its long iOS wait.
 const _resolveChatBase = async () => {
   try {
-    const base = await endpointResolver.getApiBaseUrl();
-    if (base) return base;
+    const { url, source } = await endpointResolver.getApiBase();
+    if (url) return { url: url.replace(/\/+$/, ''), source };
   } catch (_) {
     // Fall through to legacy.
   }
-  return CHAT_BASE_URL;
+  return { url: CHAT_BASE_URL, source: null };
 };
 
 export const setBaseUrl = (custom) => {
@@ -48,7 +52,7 @@ const buildUrl = (path, params, base) => {
 const getHeaders = getAuthHeaders;
 
 const get = async (path, params) => {
-  const [headers, base] = await Promise.all([
+  const [headers, { url: base }] = await Promise.all([
     getHeaders(),
     _resolveChatBase(),
   ]);
@@ -62,8 +66,8 @@ const get = async (path, params) => {
  * fetch sets no timeout, so iOS gives the request its 60 s default: on
  * 2026-12-03 the desktop answered an iPhone "hi" in 66 s and the phone had
  * already shown "Could not reach the bot".  An agent turn on the desktop can
- * run its whole recipe first (14 min 22 s measured 2026-11-26), so it gets the
- * 30 minutes Android's user client gives the LAN desktop (#191).
+ * run its whole recipe first (14 min 22 s measured 2026-11-26), so it waits
+ * 30 minutes.
  */
 export const IOS_LAN_TURN_TIMEOUT_MS = 30 * 60 * 1000;
 
@@ -96,13 +100,13 @@ const postWithTimeout = (url, headers, body, timeoutMs) =>
   });
 
 const post = async (path, body) => {
-  const [headers, base] = await Promise.all([
+  const [headers, { url: base, source }] = await Promise.all([
     getHeaders(),
     _resolveChatBase(),
   ]);
   const url = buildUrl(path, undefined, base);
   const payload = JSON.stringify(body);
-  if (needsLongLanWait(Platform?.OS, endpointResolver.getLastSource())) {
+  if (needsLongLanWait(Platform?.OS, source)) {
     return postWithTimeout(url, headers, payload, IOS_LAN_TURN_TIMEOUT_MS);
   }
   const response = await fetch(url, {

@@ -79,24 +79,29 @@ export function isCompleteSession(token, userId) {
     typeof userId === 'string' && userId.trim().length > 0;
 }
 
-// Silently mint a fresh access_token for an already-verified user, no OTP
-// needed. There is no `refresh_token` STRING to redeem (client_credentials
-// grants never issue one — see get_access_token in Hevolve's sql/otp.py),
-// but the server exposes /refresh_tokens (plural) keyed by user_id alone:
-// it just re-runs the same client_credentials call with that user's stored
-// client_id/secret. 403 ("Please login first") if the account isn't
-// verified — caller should fall back to sendLoginOtp in that case.
-export async function refreshAccessToken(userId) {
-  const { data } = await client.post('refresh_tokens', { user_id: Number(userId) });
-  return data || {};
-}
-
-// Re-authenticate via OTP — fallback when refreshAccessToken() isn't
-// available (e.g. account not yet verified). Re-sends an OTP to the
+// Re-authenticate via OTP. Re-sends an OTP to the
 // identifier on file, verified via the same varify_otp call signup uses.
 // Response is a plain detail string, e.g. "OTP sent to your email
 // address ... and your phone number ...".
 export async function sendLoginOtp(identifier) {
   const { data } = await client.post('login', { phone_number: identifier });
   return data || {};
+}
+
+// What to tell the person about a failed call: the server's own words ("Wrong
+// OTP", "OTP Expired") when it gave any, and the connection only when nothing
+// answered.  `what` is the sentence for the call, e.g. 'Could not sign you up.'
+export function failureText(error, what) {
+  const detail = error?.response?.data?.detail;
+  if (typeof detail === 'string' && detail.trim()) return detail.trim();
+  return error?.response
+    ? `${what} Please try again.`
+    : `${what} Check your connection and try again.`;
+}
+
+// Admin and business accounts: the server answers a right code with a token
+// but no email_address, and the account then needs a second check
+// (Android LoginOtpVerification).
+export function needsSecondCheck(otpResponse) {
+  return !!otpResponse?.access_token && otpResponse.email_address == null;
 }

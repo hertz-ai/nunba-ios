@@ -145,22 +145,6 @@ const useChannelStore = create((set) => ({
     }
   },
 
-  whatsappMessages: async (sinceTs) => {
-    try {
-      return await channelsApi.whatsappMessages(sinceTs);
-    } catch {
-      return { success: false };
-    }
-  },
-
-  whatsappSend: async (to, text) => {
-    try {
-      return await channelsApi.whatsappSend(to, text);
-    } catch {
-      return { success: false };
-    }
-  },
-
   fetchPresence: async () => {
     try {
       const res = await channelsApi.presence();

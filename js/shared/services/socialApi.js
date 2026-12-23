@@ -185,7 +185,9 @@ const get = async (path, params) => {
   });
 };
 
-const post = async (path, body) => {
+// opts.quiet: the caller shows its own message for an expected failure, so
+// no global banner (apiFailure.reportFailure).
+const post = async (path, body, opts) => {
   const headers = await getHeaders();
   const response = await _fetchSocial(path, undefined, {
     method: 'POST',
@@ -193,7 +195,7 @@ const post = async (path, body) => {
     body: JSON.stringify(body),
   });
   const json = await safeJson(response);
-  _reportFailure(path, response, json, 'POST');
+  _reportFailure(path, response, json, 'POST', opts);
   if (response.ok) _bustForPath(path);
   return json;
 };
@@ -352,8 +354,12 @@ export const bleEncounterApi = {
 
   // J207 — generate draft for user-approval surface
   // kind: 'ble' (server default) or 'proximity' for a GPS match.
+  // A GPS draft can fail by design (404 on a backend without GPS
+  // icebreakers, 403 without cloud_capability consent); the sheet then opens
+  // the plain DM, so that failure raises no banner.
   draftIcebreaker: (match_id, kind) =>
-    post('/encounter/icebreaker/draft', kind ? { match_id, kind } : { match_id }),
+    post('/encounter/icebreaker/draft', kind ? { match_id, kind } : { match_id },
+      kind === 'proximity' ? { quiet: true } : undefined),
 
   // J209, J210 — final user-approval / decline tap
   approveIcebreaker: (match_id, text, kind) =>
@@ -867,12 +873,6 @@ export const channelsApi = {
   // state; whatsappPairCode mints the "Link with phone number" code.
   whatsappStatus: () => get('/channels/whatsapp/qr', { _t: Date.now() }),
   whatsappPairCode: (phone) => post('/channels/whatsapp/pair-code', { phone }),
-  // Real send/receive over the same session. sinceTs is a unix-seconds
-  // cursor for incremental polling (omit for the full recent buffer).
-  whatsappMessages: (sinceTs) => get('/channels/whatsapp/messages', {
-    _t: Date.now(), ...(sinceTs ? { since_ts: sinceTs } : {}),
-  }),
-  whatsappSend: (to, text) => post('/channels/whatsapp/send', { to, text }),
   presence: () => get('/channels/presence'),
   conversationHistory: (params) => _mapData(
     get('/channels/conversations', channelHistoryParams(params)), channelEntryForUi),

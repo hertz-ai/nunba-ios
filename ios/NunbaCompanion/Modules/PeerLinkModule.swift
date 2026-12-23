@@ -54,7 +54,6 @@ final class PeerLinkModule: NSObject {
   /// Default HARTOS cloud endpoint — used both as the discovery
   /// fallback peer and as the default getApiBase() value.
   static let cloudFallbackURL = URL(string: "https://azurekong.hertzai.com")!
-  static let preferredDesktopKey = "com.hertzai.nunbacompanion.desktopEndpoint"
   static let cloudFallbackWS = URL(string: "wss://azurekong.hertzai.com:8445/ws")!
 
   // MARK: — State
@@ -567,84 +566,6 @@ final class PeerLinkModule: NSObject {
     resolve(state == .ready)
   }
 
-  /// An explicit desktop address for networks that block UDP discovery.
-  /// This selects a transport only; the desktop still requires device consent.
-  @objc(setDesktopEndpoint:resolver:rejecter:)
-  func setDesktopEndpoint(_ address: String,
-                          resolver resolve: @escaping RCTPromiseResolveBlock,
-                          rejecter reject: @escaping RCTPromiseRejectBlock) {
-    let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.isEmpty {
-      UserDefaults.standard.removeObject(forKey: Self.preferredDesktopKey)
-      resolve(true)
-      return
-    }
-    guard let url = Self.validDesktopEndpoint(trimmed) else {
-      reject("DESKTOP_BAD_ADDRESS", "Enter a local desktop HTTP address, without a path or login details.", nil)
-      return
-    }
-    Self.checkDesktopHTTP(url) { reachable in
-      guard reachable else {
-        reject("DESKTOP_UNREACHABLE", "Cannot reach Nunba at this address. Keep both devices on the same network.", nil)
-        return
-      }
-      UserDefaults.standard.set(url, forKey: Self.preferredDesktopKey)
-      resolve(true)
-    }
-  }
-
-  static func validDesktopEndpoint(_ address: String) -> String? {
-    guard let parts = URLComponents(string: address),
-          ["http", "https"].contains(parts.scheme ?? ""), let host = parts.host,
-          parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
-          parts.path.isEmpty || parts.path == "/",
-          parts.port == nil || (1...65535).contains(parts.port!) else { return nil }
-    let pieces = host.split(separator: ".", omittingEmptySubsequences: false)
-    let octets = pieces.compactMap { Int($0) }
-    let privateV4 = pieces.count == 4 && octets.count == 4 && octets.allSatisfy { (0...255).contains($0) } &&
-      (octets[0] == 10 || (octets[0] == 172 && (16...31).contains(octets[1])) ||
-       (octets[0] == 192 && octets[1] == 168))
-    guard privateV4 || host.lowercased().hasSuffix(".local") else { return nil }
-    guard let url = parts.url?.absoluteString else { return nil }
-    return url.hasSuffix("/") ? String(url.dropLast()) : url
-  }
-
-  /// Hard cap on one desktop health check. URLRequest.timeoutInterval is an
-  /// idle timeout: with Wi-Fi off, a private LAN address over mobile data can
-  /// sit in connect far longer, and every social call waits on this check.
-  static let desktopCheckDeadline: TimeInterval = 4
-
-  private static let desktopCheckSession: URLSession = {
-    let config = URLSessionConfiguration.ephemeral
-    config.timeoutIntervalForRequest = 3
-    config.timeoutIntervalForResource = desktopCheckDeadline
-    config.waitsForConnectivity = false
-    config.requestCachePolicy = .reloadIgnoringLocalCacheData
-    return URLSession(configuration: config)
-  }()
-
-  static func checkDesktopHTTP(_ base: String, completion: @escaping (Bool) -> Void) {
-    guard let url = URL(string: base + "/health") else { completion(false); return }
-    // Answer exactly once: the response, or "not reachable" at the deadline.
-    let lock = NSLock()
-    var answered = false
-    let answer: (Bool) -> Void = { reachable in
-      lock.lock(); defer { lock.unlock() }
-      guard !answered else { return }
-      answered = true
-      completion(reachable)
-    }
-    let task = desktopCheckSession.dataTask(with: url) { data, response, _ in
-      let body = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-      answer((response as? HTTPURLResponse)?.statusCode == 200 && (body?["status"] as? String).map { ["ok", "alive"].contains($0) } == true)
-    }
-    DispatchQueue.global().asyncAfter(deadline: .now() + desktopCheckDeadline + 0.5) {
-      task.cancel()
-      answer(false)
-    }
-    task.resume()
-  }
-
   @objc(getApiBase:rejecter:)
   func getApiBase(
     _ resolve: @escaping RCTPromiseResolveBlock,
@@ -652,44 +573,10 @@ final class PeerLinkModule: NSObject {
   ) {
     // Start discovery even when JS has not opened a WebSocket session.
     if state == .idle { start({ _ in }, rejecter: { _, _, _ in }) }
-    let cloud: [String: Any] = ["url": Self.cloudFallbackURL.absoluteString, "source": "cloud"]
-    // Social calls (location pings, consent, posts) carry the signed device
-    // token, so they go only to the desktop the user selected in Privacy.
-    // A discovery beacon is never enough: any machine on a shared Wi-Fi can
-    // broadcast one, and nothing pins the sender to the user's desktop.
-    guard let saved = UserDefaults.standard.string(forKey: Self.preferredDesktopKey),
-          let url = Self.validDesktopEndpoint(saved),
-          let userId = OnboardingModule.persistedUserId(), !userId.isEmpty,
-          let key = PeerLinkCrypto.loadOrCreateIdentity(),
-          let token = try? PeerLinkCrypto.deviceToken(userId: userId,
-            username: UserDefaults.standard.string(forKey: OnboardingModule.studentNameDefaultsKey) ?? "",
-            identity: key) else {
-      resolve(cloud)
-      return
-    }
-    // The selected desktop may be on another network (user left home) or
-    // stopped. Probe without credentials; when it does not answer, use the
-    // cloud so social keeps working and the cloud token can refresh. JS
-    // caches this answer for 30 s, so this is one probe per 30 s.
-    Self.checkDesktopHTTP(url) { reachable in
-      if reachable {
-        NSLog("[PeerLink] API source=lan endpoint=%@ (selected desktop)", url)
-        resolve(["url": url, "source": "lan", "credential": token])
-      } else {
-        NSLog("[PeerLink] API source=cloud; selected desktop %@ not reachable", url)
-        resolve(cloud)
-      }
-    }
-  }
-
-  /// The desktop selected in Privacy, so the screen can show it ("" if none).
-  @objc(getDesktopEndpoint:rejecter:)
-  func getDesktopEndpoint(
-    _ resolve: @escaping RCTPromiseResolveBlock,
-    rejecter reject: @escaping RCTPromiseRejectBlock
-  ) {
-    let saved = UserDefaults.standard.string(forKey: Self.preferredDesktopKey)
-    resolve(saved.flatMap { Self.validDesktopEndpoint($0) } ?? "")
+    // Social calls carry the person's sign-in, so they go to the cloud until
+    // the iPhone is paired with a desktop by its pairing code (review of #2:
+    // no typed address, and a discovery beacon is never enough).
+    resolve(["url": Self.cloudFallbackURL.absoluteString, "source": "cloud"])
   }
 
   // MARK: — Test affordances (DEBUG-only — Release builds skip these)
