@@ -31,8 +31,9 @@ jest.mock('../js/shared/services/apiHelpers', () => ({
 jest.mock('../js/shared/services/endpointResolver', () => ({
   __esModule: true,
   default: {
-    getApiBaseUrl: jest.fn(() => Promise.resolve('http://192.168.1.4:5000')),
-    getLastSource: jest.fn(() => mockSource),
+    getApiBase: jest.fn(() => Promise.resolve({ url: 'http://192.168.1.4:5000/', source: mockSource })),
+    // Null, as after invalidateCache(): post must not read the source here.
+    getLastSource: jest.fn(() => null),
   },
 }));
 
@@ -100,8 +101,24 @@ test('iOS to the cloud keeps fetch', async () => {
   expect(xhrs).toHaveLength(0);
 });
 
-test('Android keeps fetch (its native client already waits 30 min, #191)', async () => {
+test('Android keeps fetch (its native client sets its own per-path wait)', async () => {
   mockOS = 'android';
   await expect(chatApi.customGpt({ text: 'hi' })).resolves.toEqual({ via: 'fetch' });
   expect(xhrs).toHaveLength(0);
+});
+
+test('the source comes from the same resolver read as the URL (cache cleared in between)', async () => {
+  const endpointResolver = require('../js/shared/services/endpointResolver').default;
+  chatApi.customGpt({ text: 'hi' });
+  await flush();
+  expect(endpointResolver.getLastSource).not.toHaveBeenCalled();
+  expect(xhrs).toHaveLength(1);
+  expect(xhrs[0].timeout).toBe(IOS_LAN_TURN_TIMEOUT_MS);
+});
+
+test('no resolver answer: the legacy base, and fetch', async () => {
+  const endpointResolver = require('../js/shared/services/endpointResolver').default;
+  endpointResolver.getApiBase.mockRejectedValueOnce(new Error('not started'));
+  await expect(chatApi.customGpt({ text: 'hi' })).resolves.toEqual({ via: 'fetch' });
+  expect(global.fetch.mock.calls[0][0]).toBe('https://mailer.hertzai.com/chat/custom_gpt');
 });
