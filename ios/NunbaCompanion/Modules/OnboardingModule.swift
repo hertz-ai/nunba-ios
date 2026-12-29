@@ -38,6 +38,7 @@ final class OnboardingModule: NSObject {
   static let pageStateDefaultsKey = "com.hertzai.nunbacompanion.pageState"
   static let studentNameDefaultsKey = "com.hertzai.nunbacompanion.studentName"
   static let studentEmailDefaultsKey = "com.hertzai.nunbacompanion.studentEmail"
+  static let accountEmailDefaultsKey = "com.hertzai.nunbacompanion.accountEmail"
   static let studentPhoneDefaultsKey = "com.hertzai.nunbacompanion.studentPhone"
 
   // ─── React Native bridge requirements ──────────────────────────
@@ -59,7 +60,12 @@ final class OnboardingModule: NSObject {
     UserDefaults.standard.string(forKey: userIdDefaultsKey)
   }
 
+  /// Another account's email never outlives the switch: its own login answer
+  /// writes it again when it names one (setAccountEmail).
   static func setPersistedUserId(_ id: String?) {
+    if (id ?? "") != (persistedUserId() ?? "") {
+      UserDefaults.standard.removeObject(forKey: accountEmailDefaultsKey)
+    }
     if let id, !id.isEmpty {
       UserDefaults.standard.set(id, forKey: userIdDefaultsKey)
     } else {
@@ -138,12 +144,20 @@ final class OnboardingModule: NSObject {
   /// The verified account email, as Android's getAccountEmail answers
   /// LOGGED_IN_EMAIL: the vendored services/socialAuth.js sends it with the
   /// account token to /api/social/auth/link-hevolve for the HARTOS social
-  /// token (kept in memory there, never stored). The OTP screen stores the
-  /// email varify_otp returned through createStudentNameAndEmail. "" when
-  /// none is stored, as on Android.
+  /// token (kept in memory there, never stored). Only setAccountEmail writes
+  /// it; the email typed in the sign-up form (createStudentNameAndEmail) is
+  /// kept apart, as Android's "email_address" is. "" when none is stored, as
+  /// on Android.
   @objc(getAccountEmail:)
   func getAccountEmail(_ callback: @escaping RCTResponseSenderBlock) {
-    callback([UserDefaults.standard.string(forKey: Self.studentEmailDefaultsKey) ?? ""])
+    callback([UserDefaults.standard.string(forKey: Self.accountEmailDefaultsKey) ?? ""])
+  }
+
+  /// The email a login answer named for the signed-in account. Called after
+  /// setUser_id, which drops the previous account's.
+  @objc(setAccountEmail:)
+  func setAccountEmail(_ email: String) {
+    setOrClear(email, key: Self.accountEmailDefaultsKey, in: .standard)
   }
 
   // MARK: — WAMP publish bridge
