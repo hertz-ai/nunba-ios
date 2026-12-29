@@ -11,6 +11,7 @@ const mockOnboarding = {
   getStudentNameAndEmail: jest.fn(cb => cb('', '', '')),
   setAccessToken: jest.fn(async () => ({stored: true})),
   setUser_id: jest.fn(async () => ({stored: true})),
+  setAccountEmail: jest.fn(),
   createStudentNameAndEmail: jest.fn(),
 };
 jest.mock('react-native', () => ({
@@ -22,6 +23,7 @@ jest.mock('react-native', () => ({
 jest.mock('react-native-responsive-screen', () => ({widthPercentageToDP: () => 10, heightPercentageToDP: () => 10}));
 jest.mock('i18next', () => ({t: x => x}));
 jest.mock('react-native-webview', () => ({WebView: 'WebView'}));
+jest.mock('../js/ios/screens/AdminSecondCheck', () => ({__esModule: true, default: 'AdminSecondCheck'}));
 jest.mock('axios', () => ({create: () => ({post: jest.fn()})}));
 jest.mock('../js/ios/services/signupApi', () => ({
   ...jest.requireActual('../js/ios/services/signupApi'), sendLoginOtp: jest.fn(), verifyOtp: jest.fn(),
@@ -46,7 +48,21 @@ test('a verified code stores the token, user id and account email, and runs no s
   expect(mockOnboarding.setAccessToken).toHaveBeenCalledWith('acct-token');
   expect(mockOnboarding.setUser_id).toHaveBeenCalledWith('42');
   expect(mockOnboarding.createStudentNameAndEmail).toHaveBeenCalledWith('Demo', 'demo@example.test', '9000000000');
+  expect(mockOnboarding.setAccountEmail).toHaveBeenCalledWith('demo@example.test');
+  // setUser_id drops the previous account's email, so it runs first.
+  expect(mockOnboarding.setUser_id.mock.invocationCallOrder[0])
+    .toBeLessThan(mockOnboarding.setAccountEmail.mock.invocationCallOrder[0]);
   expect(mockOnboarding.setHartosToken).toBeUndefined();
   expect(global.fetch).not.toHaveBeenCalled();
   expect(DeviceEventEmitter.emit).toHaveBeenCalledWith('authChanged');
+});
+
+// Review of #2: the typed email was stored, and later sent, as the account's.
+test('an answer with no email never makes the typed one the account email', async () => {
+  verifyOtp.mockResolvedValue({user_id: 42, access_token: 'acct-token', name: 'Demo', phone_number: '9000000000'});
+  await act(async () => { root = create(<Screen route={{params: {identifier: '9000000000', name: 'Demo', email: 'typed@example.test'}}} navigation={{}} />); });
+  await act(async () => root.root.findByProps({textContentType: 'oneTimeCode'}).props.onChangeText('1234'));
+  await act(async () => root.root.findByProps({children: 'Verify'}).parent.props.onPress());
+  expect(mockOnboarding.setUser_id).toHaveBeenCalledWith('42');
+  expect(mockOnboarding.setAccountEmail).not.toHaveBeenCalled();
 });
