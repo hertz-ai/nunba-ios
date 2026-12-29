@@ -21,11 +21,13 @@ final class OnboardingModuleTests: XCTestCase {
     // (or from a previously installed copy of the host app on the
     // simulator).
     OnboardingModule.setPersistedUserId(nil)
+    UserDefaults.standard.removeObject(forKey: OnboardingModule.accountEmailDefaultsKey)
     OnboardingModule.writeToken(nil)
   }
 
   override func tearDown() {
     OnboardingModule.setPersistedUserId(nil)
+    UserDefaults.standard.removeObject(forKey: OnboardingModule.accountEmailDefaultsKey)
     OnboardingModule.writeToken(nil)
     module = nil
     super.tearDown()
@@ -143,25 +145,40 @@ final class OnboardingModuleTests: XCTestCase {
 
   // MARK: — getAccountEmail (services/socialAuth.js sends it to link-hevolve)
 
-  func test_getAccountEmail_returnsTheEmailTheOtpScreenStored() {
-    module.createStudentNameAndEmail("Demo", email: "demo@example.test", phone: "9000000000")
-    defer { module.createStudentNameAndEmail("", email: "", phone: "") }
-    let exp = expectation(description: "callback fires")
-    module.getAccountEmail { args in
-      XCTAssertEqual((args ?? [])[0] as? String, "demo@example.test")
-      exp.fulfill()
-    }
-    wait(for: [exp], timeout: 1.0)
+  private func accountEmail() -> String? {
+    var answer: String?
+    module.getAccountEmail { answer = ($0 ?? [])[0] as? String }
+    return answer
+  }
+
+  func test_getAccountEmail_returnsTheEmailTheLoginAnswerNamed() {
+    OnboardingModule.setPersistedUserId("42")
+    module.setAccountEmail("demo@example.test")
+    XCTAssertEqual(accountEmail(), "demo@example.test")
   }
 
   func test_getAccountEmail_isEmptyWhenNoneStored() {
-    module.createStudentNameAndEmail("", email: "", phone: "")
-    let exp = expectation(description: "callback fires")
-    module.getAccountEmail { args in
-      XCTAssertEqual((args ?? [])[0] as? String, "")
-      exp.fulfill()
-    }
-    wait(for: [exp], timeout: 1.0)
+    XCTAssertEqual(accountEmail(), "")
+  }
+
+  /// Review of #2: a sign-up form left unfinished must not name the account.
+  func test_getAccountEmail_isNeverTheOneTypedInTheSignUpForm() {
+    module.createStudentNameAndEmail("Demo", email: "typed@example.test", phone: "9000000000")
+    defer { module.createStudentNameAndEmail("", email: "", phone: "") }
+    XCTAssertEqual(accountEmail(), "")
+    OnboardingModule.setPersistedUserId("42")
+    module.setAccountEmail("demo@example.test")
+    module.createStudentNameAndEmail("Demo", email: "typed@example.test", phone: "9000000000")
+    XCTAssertEqual(accountEmail(), "demo@example.test")
+  }
+
+  func test_accountEmail_goesWithItsAccount() {
+    OnboardingModule.setPersistedUserId("42")
+    module.setAccountEmail("demo@example.test")
+    OnboardingModule.setPersistedUserId("42")
+    XCTAssertEqual(accountEmail(), "demo@example.test", "the same account signed in again")
+    OnboardingModule.setPersistedUserId("43")
+    XCTAssertEqual(accountEmail(), "", "another account signed in")
   }
 
   // MARK: — publishToWamp

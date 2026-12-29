@@ -108,14 +108,19 @@ const OtpVerification = ({ navigation, route, rootNavigation }) => {
 
         // Persist what we got back, mirroring the Android Activity: token is
         // the Bearer for every future call; user_id marks the account as
-        // logged in; name/email/phone keep the profile in sync. The email
-        // stored here is what OnboardingModule.getAccountEmail answers, as
-        // Android's LOGGED_IN_EMAIL (socialAuth.js sends it to link-hevolve).
+        // logged in; name/email/phone keep the profile in sync.
         if (typeof OnboardingModule?.setAccessToken === 'function' && res.access_token) {
           await OnboardingModule.setAccessToken(res.access_token);
         }
         if (typeof OnboardingModule?.setUser_id === 'function' && res.user_id != null) {
           await OnboardingModule.setUser_id(String(res.user_id));
+        }
+        // The account's own email, only from the answer and never the typed
+        // one: getAccountEmail answers it, as Android's LOGGED_IN_EMAIL
+        // (socialAuth.js sends it to link-hevolve). After setUser_id, which
+        // drops the previous account's.
+        if (typeof OnboardingModule?.setAccountEmail === 'function' && res.email_address) {
+          OnboardingModule.setAccountEmail(res.email_address);
         }
         const adminCheck = needsSecondCheck(res);
         // Without an email in the answer there is none to store: keep the
