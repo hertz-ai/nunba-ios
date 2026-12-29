@@ -21,6 +21,7 @@ import { colors, borderRadius, spacing, fontSize, fontWeight } from '../../../th
 const ALL_FEATURES = [
   { icon: 'search', iconType: 'ion', label: 'Search', color: '#CCCCCC', screen: 'Search' },
   { icon: 'notifications', iconType: 'ion', label: 'Alerts', color: '#FF6B35', screen: 'Notifications' },
+  { icon: 'inbox-multiple', iconType: 'community', label: 'Inbox', color: '#FD1D1D', screen: 'Inbox' },
   // User-requested 2026-06-03: surface ChannelSetup in AllFeatures
   // so all 13+ connected adapters are discoverable.
   { icon: 'link-variant', iconType: 'community', label: 'Channels', color: '#25D366', screen: 'ChannelSetup' },
@@ -41,7 +42,7 @@ const ALL_FEATURES = [
   { icon: 'controller-classic', iconType: 'community', label: 'Games', color: '#FF6B6B', screen: 'GameHub' },
   { icon: 'trophy-variant', iconType: 'community', label: 'Seasons', color: '#EC4899', screen: 'Season' },
   { icon: 'view-dashboard', iconType: 'community', label: 'Dashboard', color: '#3B82F6', screen: 'AgentDashboard' },
-  { icon: 'cloud-cog-outline', iconType: 'community', label: 'Providers', color: '#4CAF50', screen: 'ProviderManagement' },
+  { icon: 'server-network', iconType: 'community', label: 'Providers', color: '#4CAF50', screen: 'ProviderManagement' },
   { icon: 'video-vintage', iconType: 'community', label: 'Mindstory', color: '#6C63FF', screen: 'Mindstory' },
   // NOTE: Agents Hub tile intentionally NOT registered here.  Android
   // already has a much richer native Java Agents tab (CustomBotsActivity

@@ -30,6 +30,24 @@ export interface OnboardingModule {
   /** Resolves with the persisted Bearer token, or '' when no session. */
   getAccessToken(callback: (token: string) => void): void;
 
+  /** Persist a Bearer token from JS (login / silent-refresh handlers). */
+  setAccessToken(token: string): Promise<{ stored: boolean }>;
+
+  /**
+   * Resolves with the persisted [name, email, phone] from signup, each
+   * null when unset. Used by App.tsx's re-login handler to recover
+   * an identifier for the OTP-fallback re-login path.
+   */
+  getStudentNameAndEmail(
+    callback: (name: string | null, email: string | null, phone: string | null) => void,
+  ): void;
+
+  /**
+   * The verified account email ('' when none), as Android's
+   * getAccountEmail: services/socialAuth.js sends it to link-hevolve.
+   */
+  getAccountEmail(callback: (email: string) => void): void;
+
   /**
    * Fan-out a WAMP publish through the long-lived AutobahnConnectionManager
    * session. No-op when the session isn't active. Returns void —

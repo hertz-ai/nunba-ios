@@ -26,6 +26,7 @@
 import Foundation
 import Security
 import React
+import UIKit
 
 @objc(OnboardingModule)
 final class OnboardingModule: NSObject {
@@ -34,6 +35,11 @@ final class OnboardingModule: NSObject {
 
   static let userIdDefaultsKey = "com.hertzai.nunbacompanion.userId"
   static let accessTokenKeychainAccount = "com.hertzai.nunbacompanion.accessToken"
+  static let pageStateDefaultsKey = "com.hertzai.nunbacompanion.pageState"
+  static let studentNameDefaultsKey = "com.hertzai.nunbacompanion.studentName"
+  static let studentEmailDefaultsKey = "com.hertzai.nunbacompanion.studentEmail"
+  static let accountEmailDefaultsKey = "com.hertzai.nunbacompanion.accountEmail"
+  static let studentPhoneDefaultsKey = "com.hertzai.nunbacompanion.studentPhone"
 
   // ─── React Native bridge requirements ──────────────────────────
 
@@ -54,7 +60,12 @@ final class OnboardingModule: NSObject {
     UserDefaults.standard.string(forKey: userIdDefaultsKey)
   }
 
+  /// Another account's email never outlives the switch: its own login answer
+  /// writes it again when it names one (setAccountEmail).
   static func setPersistedUserId(_ id: String?) {
+    if (id ?? "") != (persistedUserId() ?? "") {
+      UserDefaults.standard.removeObject(forKey: accountEmailDefaultsKey)
+    }
     if let id, !id.isEmpty {
       UserDefaults.standard.set(id, forKey: userIdDefaultsKey)
     } else {
@@ -72,7 +83,15 @@ final class OnboardingModule: NSObject {
 
   /// Public for tests + for FCM bootstrap to seed a token after login.
   static func readToken() -> String? {
-    KeychainStore.readString(account: accessTokenKeychainAccount)
+    #if DEBUG
+    // UI tests start signed in with `-uiTestAccessToken x`. A launch argument
+    // lasts for that launch only: the saved login is neither read nor changed.
+    if let token = UserDefaults.standard
+        .volatileDomain(forName: UserDefaults.argumentDomain)["uiTestAccessToken"] as? String {
+      return token
+    }
+    #endif
+    return KeychainStore.readString(account: accessTokenKeychainAccount)
   }
 
   @discardableResult
@@ -111,6 +130,42 @@ final class OnboardingModule: NSObject {
   ) {
     Self.setPersistedUserId(userId.isEmpty ? nil : userId)
     resolve(["stored": true])
+  }
+
+  // MARK: — Sign in again
+
+  /// "Sign in" on the shared error banner, as Android's openLogin. The app's
+  /// own login link opens the SessionRelogin screen (App.tsx `linking`),
+  /// which sends a code only when the person asks for one.
+  static let loginURL = URL(string: "nunba://login")!
+  static var openURL: (URL) -> Void = { url in
+    DispatchQueue.main.async { UIApplication.shared.open(url) }
+  }
+
+  @objc(openLogin)
+  func openLogin() {
+    Self.openURL(Self.loginURL)
+  }
+
+  // MARK: — Account email
+
+  /// The verified account email, as Android's getAccountEmail answers
+  /// LOGGED_IN_EMAIL: the vendored services/socialAuth.js sends it with the
+  /// account token to /api/social/auth/link-hevolve for the HARTOS social
+  /// token (kept in memory there, never stored). Only setAccountEmail writes
+  /// it; the email typed in the sign-up form (createStudentNameAndEmail) is
+  /// kept apart, as Android's "email_address" is. "" when none is stored, as
+  /// on Android.
+  @objc(getAccountEmail:)
+  func getAccountEmail(_ callback: @escaping RCTResponseSenderBlock) {
+    callback([UserDefaults.standard.string(forKey: Self.accountEmailDefaultsKey) ?? ""])
+  }
+
+  /// The email a login answer named for the signed-in account. Called after
+  /// setUser_id, which drops the previous account's.
+  @objc(setAccountEmail:)
+  func setAccountEmail(_ email: String) {
+    setOrClear(email, key: Self.accountEmailDefaultsKey, in: .standard)
   }
 
   // MARK: — WAMP publish bridge
@@ -175,5 +230,72 @@ final class OnboardingModule: NSObject {
   ) {
     AutobahnConnectionManager.shared.unsubscribeCommunity(communityId: communityId)
     resolve(["unsubscribed": true])
+  }
+
+  // MARK: — Signup page-state persistence
+
+  /// SignUpCombined.js persists its in-progress signup navigation state
+  /// via createPageState(json) and restores it via getPageState(callback)
+  /// on mount. iOS sibling of the Android createPageState/getPageState
+  /// pair. The payload is non-sensitive navigation JSON → UserDefaults.
+  ///
+  /// Without these, OnboardingModule.getPageState was `undefined` on iOS,
+  /// the JS call threw, the screen's `isReady` gate never flipped, and
+  /// SignUpCombined rendered `null` (blank screen) — see review of the
+  /// iOS port.
+  @objc(createPageState:)
+  func createPageState(_ state: String) {
+    if state.isEmpty {
+      UserDefaults.standard.removeObject(forKey: Self.pageStateDefaultsKey)
+    } else {
+      UserDefaults.standard.set(state, forKey: Self.pageStateDefaultsKey)
+    }
+  }
+
+  /// Returns the persisted signup page state JSON, or "" when none has
+  /// been stored yet. JS treats the empty string as "no saved state".
+  @objc(getPageState:)
+  func getPageState(_ callback: @escaping RCTResponseSenderBlock) {
+    let state = UserDefaults.standard.string(forKey: Self.pageStateDefaultsKey) ?? ""
+    callback([state])
+  }
+
+  // MARK: — Signup name/email/phone persistence
+
+  /// PhoneEmailandName.js persists the entered signup details via
+  /// createStudentNameAndEmail(name, email, phone) on Submit and restores
+  /// them via getStudentNameAndEmail(callback) on mount. iOS sibling of
+  /// the Android createStudentNameAndEmail/getStudentNameAndEmail pair.
+  /// The payload is non-sensitive onboarding input → UserDefaults.
+  ///
+  /// Without these, the JS guard skipped the save entirely on iOS, so
+  /// re-opening the signup form lost the user's entered details.
+  @objc(createStudentNameAndEmail:email:phone:)
+  func createStudentNameAndEmail(_ name: String, email: String, phone: String) {
+    let defaults = UserDefaults.standard
+    setOrClear(name, key: Self.studentNameDefaultsKey, in: defaults)
+    setOrClear(email, key: Self.studentEmailDefaultsKey, in: defaults)
+    setOrClear(phone, key: Self.studentPhoneDefaultsKey, in: defaults)
+  }
+
+  /// Returns the persisted [name, email, phone] to the JS callback. Each
+  /// slot is NSNull (→ JS `null`) when nothing has been stored, because
+  /// the JS restore handler keys off `value != null` per field.
+  @objc(getStudentNameAndEmail:)
+  func getStudentNameAndEmail(_ callback: @escaping RCTResponseSenderBlock) {
+    let defaults = UserDefaults.standard
+    callback([
+      defaults.string(forKey: Self.studentNameDefaultsKey) ?? NSNull(),
+      defaults.string(forKey: Self.studentEmailDefaultsKey) ?? NSNull(),
+      defaults.string(forKey: Self.studentPhoneDefaultsKey) ?? NSNull(),
+    ])
+  }
+
+  private func setOrClear(_ value: String, key: String, in defaults: UserDefaults) {
+    if value.isEmpty {
+      defaults.removeObject(forKey: key)
+    } else {
+      defaults.set(value, forKey: key)
+    }
   }
 }
