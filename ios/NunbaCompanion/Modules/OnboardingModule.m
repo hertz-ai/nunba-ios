@@ -22,6 +22,7 @@ RCT_EXTERN_METHOD(setUser_id:(NSString *)userId
                   rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(openLogin)
 RCT_EXTERN_METHOD(getAccountEmail:(RCTResponseSenderBlock)callback)
+RCT_EXTERN_METHOD(setAccountEmail:(NSString *)email)
 RCT_EXTERN_METHOD(publishToWamp:(NSString *)topic
                   payload:(NSString *)payload
                   resolver:(RCTPromiseResolveBlock)resolve
