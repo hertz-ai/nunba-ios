@@ -21,6 +21,7 @@ import { colors, borderRadius, spacing, fontSize, fontWeight } from '../../../th
 const ALL_FEATURES = [
   { icon: 'search', iconType: 'ion', label: 'Search', color: '#CCCCCC', screen: 'Search' },
   { icon: 'notifications', iconType: 'ion', label: 'Alerts', color: '#FF6B35', screen: 'Notifications' },
+  { icon: 'inbox-multiple', iconType: 'community', label: 'Inbox', color: '#FD1D1D', screen: 'Inbox' },
   // User-requested 2026-06-03: surface ChannelSetup in AllFeatures
   // so all 13+ connected adapters are discoverable.
   { icon: 'link-variant', iconType: 'community', label: 'Channels', color: '#25D366', screen: 'ChannelSetup' },

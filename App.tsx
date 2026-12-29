@@ -474,18 +474,12 @@ function App(): React.JSX.Element {
   }
 
   return (
+    // Stable marker for the UI tests: it stays for as long as the app has left
+    // the splash, so they never race the splash's 1.5 s.  It sits on the
+    // screen's own view because iOS leaves an invisible (opacity 0) element
+    // out of what tests can find.
+    <View style={styles.root} testID="root-loaded">
     <NavigationContainer ref={navigationRef} linking={linking}>
-      {/* Stable accessibility marker for the smoke test.  Decouples
-          XCUITests from splash-hold timing: SmokeUITests.swift can
-          wait for app.staticTexts["root-loaded"] / the
-          accessibilityIdentifier="root-loaded" with no race against
-          when authReady flips.  Zero-sized so it never affects
-          layout. */}
-      <Text
-        testID="root-loaded"
-        style={{height: 0, width: 0, opacity: 0}}>
-        NunbaCompanionReady
-      </Text>
       <Stack.Navigator
         initialRouteName={isAuthed ? 'MainScreen' : needsRelogin ? 'SessionRelogin' : 'SignUpCombined'}
         screenOptions={{
@@ -602,6 +596,7 @@ function App(): React.JSX.Element {
           no code is sent until the person asks for one there. */}
       <ApiErrorBanner />
     </NavigationContainer>
+    </View>
   );
 }
 
