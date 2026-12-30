@@ -105,7 +105,7 @@ const ProximityMatchCard = ({ match, currentUserId, onReveal, onBreakTheIce }) =
               style={styles.chatButton}
               onPress={() => {
                 const otherId = otherSideId(match, currentUserId);
-                if (onBreakTheIce) onBreakTheIce(match, otherSideName(match, otherId));
+                if (onBreakTheIce) onBreakTheIce(match, otherSideName(match, otherId), otherId);
               }}
               accessibilityRole="button"
               accessibilityLabel="Break the ice"

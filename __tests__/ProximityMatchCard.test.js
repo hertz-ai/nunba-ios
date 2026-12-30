@@ -91,7 +91,7 @@ test('Break the ice names the OTHER user, not the {id} object itself (regression
   });
   const button = tree.root.findByType('TouchableOpacity');
   await act(async () => { button.props.onPress(); });
-  expect(onBreakTheIce).toHaveBeenCalledWith(match, 'Sam');
+  expect(onBreakTheIce).toHaveBeenCalledWith(match, 'Sam', 'b');
 });
 
 // Found on two phones on different accounts: the distance the server sends
@@ -128,7 +128,7 @@ test('matched: names and the icebreaker target come from the user objects the se
   expect(allText(tree)).toContain('Rohan');
   expect(allText(tree)).toContain('Asha');
   await pressBreakTheIce(tree);
-  expect(onBreakTheIce).toHaveBeenCalledWith(match, 'Asha');
+  expect(onBreakTheIce).toHaveBeenCalledWith(match, 'Asha', 'u-asha');
 });
 
 test("matched: the server's other_user_id wins, even before the viewer's id is known", async () => {
@@ -137,7 +137,7 @@ test("matched: the server's other_user_id wins, even before the viewer's id is k
   let tree;
   await act(async () => { tree = create(<ProximityMatchCard match={match} currentUserId={null} onBreakTheIce={onBreakTheIce} />); });
   await pressBreakTheIce(tree);
-  expect(onBreakTheIce).toHaveBeenCalledWith(match, 'User');
+  expect(onBreakTheIce).toHaveBeenCalledWith(match, 'User', 'u-b');
 });
 
 test('matched: with no way to tell the sides apart, never guess a name (could be your own)', async () => {
@@ -146,5 +146,5 @@ test('matched: with no way to tell the sides apart, never guess a name (could be
   let tree;
   await act(async () => { tree = create(<ProximityMatchCard match={match} currentUserId={null} onBreakTheIce={onBreakTheIce} />); });
   await pressBreakTheIce(tree);
-  expect(onBreakTheIce).toHaveBeenCalledWith(match, null);
+  expect(onBreakTheIce).toHaveBeenCalledWith(match, null, null);
 });

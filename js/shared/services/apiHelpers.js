@@ -68,6 +68,21 @@ const fromNativeCallback = (label, invoke) =>
 export const getUserId = () =>
   fromNativeCallback('getUser_id', (cb) => OnboardingModule.getUser_id(cb));
 
+/**
+ * The signed-in user's numeric id for the agent screens, 0 when there is
+ * none: OnboardingModule.getUser_id, the reader every other API call uses,
+ * on Android and iOS alike.  The screens used to ask
+ * ActivityStarterModule.getUser_Id, which no platform defines, so both
+ * listed and talked to agents as user 0: an empty "Your HevolveAI Agents"
+ * and the default agent's replies.
+ */
+export const getUserIdOrZero = async () => {
+  try {
+    return Number(await getUserId()) || 0;
+  } catch (_) {}
+  return 0;
+};
+
 /** Get OAuth/session access token. Resolves null if absent. */
 export const getAccessToken = () =>
   fromNativeCallback('getAccessToken', (cb) => OnboardingModule.getAccessToken(cb));

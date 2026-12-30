@@ -321,6 +321,26 @@ describe('IcebreakerDraftSheet — Break the ice on a GPS match', () => {
     expect(findByTestID(tree.toJSON(), 'icebreaker-send')).toBeNull();
   });
 
+  // HARTOS main (before HARTOS #147) looks every id up as a BLE match and
+  // answers a GPS match 404 "BLE match <id> not found" (review of #189).
+  test('a backend with no GPS icebreakers hands the match back for a plain chat', async () => {
+    bleEncounterApi.draftIcebreaker.mockResolvedValue({
+      success: false, error: 'BLE match pm-1 not found',
+    });
+    const onUnavailable = jest.fn();
+    const tree = await mount({ onUnavailable });
+    expect(onUnavailable).toHaveBeenCalledWith(gpsMatch);
+    expect(JSON.stringify(tree.toJSON())).not.toContain("Couldn't load draft");
+  });
+
+  test('any other draft error on a GPS match is shown, not handed back', async () => {
+    bleEncounterApi.draftIcebreaker.mockResolvedValue({ success: false, error: 'draft_failed' });
+    const onUnavailable = jest.fn();
+    const tree = await mount({ onUnavailable });
+    expect(onUnavailable).not.toHaveBeenCalled();
+    expect(JSON.stringify(tree.toJSON())).toContain('draft_failed');
+  });
+
   test('decline on a GPS match says which kind it is', async () => {
     const tree = await mount();
     await act(async () => { findByTestID(tree.toJSON(), 'icebreaker-decline').props.onPress(); });
@@ -330,7 +350,16 @@ describe('IcebreakerDraftSheet — Break the ice on a GPS match', () => {
   });
 });
 
+
 describe('server error envelopes', () => {
+  test('a BLE match that is not found is shown as an error, never handed back', async () => {
+    bleEncounterApi.draftIcebreaker.mockResolvedValue({success: false, error: 'BLE match m1 not found'});
+    const onUnavailable = jest.fn();
+    let tree;
+    await act(async () => { tree = create(React.createElement(IcebreakerDraftSheet, {open: true, match: sampleMatch, onClose: jest.fn(), onUnavailable})); });
+    expect(onUnavailable).not.toHaveBeenCalled();
+    expect(JSON.stringify(tree.toJSON())).toContain('not found');
+  });
   test('draft reports the server error instead of an empty draft', async () => {
     bleEncounterApi.draftIcebreaker.mockResolvedValue({success: false, error: 'match not found'});
     let tree;
