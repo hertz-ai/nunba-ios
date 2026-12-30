@@ -12,7 +12,9 @@ jest.mock('react-native', () => ({
  StyleSheet: {create: x => x},
 }));
 jest.mock('react-native-responsive-screen', () => ({widthPercentageToDP: () => 10, heightPercentageToDP: () => 10}));
-jest.mock('i18next', () => ({t: x => x}));
+// i18next as it is when this screen opens by itself: never started, so t() is
+// undefined.  Only the sign-up screens start it.
+jest.mock('i18next', () => ({t: () => undefined}));
 jest.mock('react-native-webview', () => ({WebView: 'WebView'}));
 jest.mock('axios', () => ({create: () => ({post: jest.fn()})}));
 jest.mock('../js/ios/services/signupApi', () => ({
@@ -35,6 +37,11 @@ test('missing saved identity lets the user request a fresh login code', async ()
  expect(sendLoginOtp).toHaveBeenCalledWith('person@example.test');
  expect(JSON.stringify(root.toJSON())).toContain('Enter the 4-digit code sent to');
  expect(JSON.stringify(root.toJSON())).toContain('person@example.test');
+});
+test('the code screen names its button and title without the sign-up screens', async () => {
+ await act(async () => {root = create(<Screen route={{params: {identifier: '9000000000'}}} navigation={{}} />);});
+ expect(root.root.findAllByProps({children: 'Verify'}).length).toBeGreaterThan(0);
+ expect(JSON.stringify(root.toJSON())).toContain('Verify your number');
 });
 test('failed code request keeps the login form available with an error', async () => {
  sendLoginOtp.mockRejectedValue(new Error('offline'));

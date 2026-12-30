@@ -15,7 +15,6 @@ import {
   widthPercentageToDP as wp,
   heightPercentageToDP as hp,
 } from 'react-native-responsive-screen';
-import i18next from 'i18next';
 
 import {
   verifyOtp, isVerifySuccess, sendLoginOtp, failureText, needsSecondCheck,
@@ -216,7 +215,7 @@ const OtpVerification = ({ navigation, route, rootNavigation }) => {
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>{i18next.t('Verify your number')}</Text>
+      <Text style={styles.title}>Verify your number</Text>
       <Text style={styles.subtitle}>
         Enter the 4-digit code sent to {identifier || 'your number'}
       </Text>
@@ -240,7 +239,7 @@ const OtpVerification = ({ navigation, route, rootNavigation }) => {
         {busy ? (
           <ActivityIndicator color="#FFFFFF" />
         ) : (
-          <Text style={styles.btnText}>{i18next.t('Verify')}</Text>
+          <Text style={styles.btnText}>Verify</Text>
         )}
       </TouchableOpacity>
 
