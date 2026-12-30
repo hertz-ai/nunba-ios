@@ -83,7 +83,15 @@ final class OnboardingModule: NSObject {
 
   /// Public for tests + for FCM bootstrap to seed a token after login.
   static func readToken() -> String? {
-    KeychainStore.readString(account: accessTokenKeychainAccount)
+    #if DEBUG
+    // UI tests start signed in with `-uiTestAccessToken x`. A launch argument
+    // lasts for that launch only: the saved login is neither read nor changed.
+    if let token = UserDefaults.standard
+        .volatileDomain(forName: UserDefaults.argumentDomain)["uiTestAccessToken"] as? String {
+      return token
+    }
+    #endif
+    return KeychainStore.readString(account: accessTokenKeychainAccount)
   }
 
   @discardableResult

@@ -26,10 +26,6 @@ final class SmokeUITests: XCTestCase {
   }
 
   /// Boot the app, wait for the RN root, snapshot.
-  /// Combines a polled SpringBoard alert dismiss with the
-  /// "Nunba Companion" text wait — a single waitForExistence isn't
-  /// reliable because system alerts (Speech Recognition, etc.) can
-  /// pop up mid-launch and stop XCUI from recognising the text.
   func test_appLaunches_andRendersRoot() throws {
     let app = XCUIApplication()
     app.launch()
@@ -65,7 +61,7 @@ final class SmokeUITests: XCTestCase {
 
     XCTAssertTrue(
       appeared,
-      "Expected 'Nunba Companion' text to render within 60s. " +
+      "The app did not get past the splash within 60s. " +
       "See attached screenshot + UI hierarchy."
     )
   }
@@ -128,62 +124,74 @@ final class SmokeUITests: XCTestCase {
     app.launch()
     XCTAssertTrue(waitForRootText(app, timeout: 60), "Initial render failed")
 
-    // Background — press home then poll for the state transition.
-    XCUIDevice.shared.press(.home)
-    XCTAssertTrue(
-      waitForAppState(app, .runningBackground, timeout: 10),
-      "App did not transition to background within 10s of home-press")
+    // Background. Sign-up asks for speech recognition as it opens, and iOS
+    // ignores the home button while that alert is up: clear it, press again.
+    let deadline = Date(timeIntervalSinceNow: 30)
+    var inBackground = false
+    while !inBackground && Date() < deadline {
+      dismissSystemAlert()
+      XCUIDevice.shared.press(.home)
+      inBackground = waitForAppState(
+        app, [.runningBackground, .runningBackgroundSuspended], timeout: 5)
+    }
+    XCTAssertTrue(inBackground, "App did not go to the background within 30s of home-press")
 
     // Resume — activate then poll for the state transition.
     app.activate()
     XCTAssertTrue(
-      waitForAppState(app, .runningForeground, timeout: 10),
+      waitForAppState(app, [.runningForeground], timeout: 10),
       "App did not return to foreground within 10s of activate")
   }
 
-  /// Tap the "Inbox" feature pill on the home strip, confirm the inbox
-  /// renders (default header text "Inbox") and that one of the filter
-  /// chips ("All") is hittable.  Catches:
+  /// Open Inbox as a person does: home strip, More, Inbox. The strip shows
+  /// seven features and Inbox is not one of them. Catches:
+  ///   - no button left that opens Inbox
   ///   - Inbox route not registered in App.tsx
   ///   - InboxScreen import path drifting after a manifest sync
-  ///   - PR A primitives (FilterChips / EmptyState) failing to render
-  ///     on iOS due to a missing Animatable.View export
-  func test_navigatesToInbox_viaFeatureNavStrip() throws {
+  ///   - FilterChips failing to render on iOS
+  ///
+  /// The home strip needs a login. These arguments give this launch one that
+  /// no server accepts, for no real account (see OnboardingModule.readToken).
+  func test_navigatesToInbox_viaMore() throws {
     let app = XCUIApplication()
+    app.launchArguments = ["-uiTestAccessToken", "ui-test",
+                           "-com.hertzai.nunbacompanion.userId", "0"]
     app.launch()
     XCTAssertTrue(waitForRootText(app, timeout: 60), "Initial render failed")
 
-    let inboxPill = app.staticTexts["Inbox"].firstMatch
-    XCTAssertTrue(
-      inboxPill.waitForExistence(timeout: 30),
-      "Inbox feature pill never appeared on the home strip")
-    inboxPill.tap()
+    let more = app.buttons["More"].firstMatch
+    XCTAssertTrue(waitDismissingAlerts(for: more, timeout: 30),
+                  "More never appeared on the home strip")
+    more.tap()
 
-    // Header title + at least one filter chip must surface within 10s.
-    let inboxHeader = app.staticTexts["Inbox"].firstMatch
-    let allChip     = app.staticTexts["All"].firstMatch
-    XCTAssertTrue(
-      inboxHeader.waitForExistence(timeout: 10),
-      "InboxScreen header didn't render after pill tap")
-    XCTAssertTrue(
-      allChip.waitForExistence(timeout: 5),
-      "FilterChips 'All' tab didn't render — PR A primitives may not " +
-      "have synced or react-native-animatable named exports broke")
+    // Without a label of its own, a tile's label starts with its icon glyph.
+    let inboxTile = app.descendants(matching: .any)
+      .matching(NSPredicate(format: "label ENDSWITH 'Inbox'")).firstMatch
+    XCTAssertTrue(waitDismissingAlerts(for: inboxTile, timeout: 10),
+                  "Inbox is not in All Features, so nothing opens it")
+    inboxTile.tap()
+
+    // Only the Inbox screen has these filter chips.
+    let allChip = app.descendants(matching: .any)
+      .matching(NSPredicate(format: "label BEGINSWITH 'All'"))
+      .matching(NSPredicate(format: "NOT label BEGINSWITH 'All Features'")).firstMatch
+    XCTAssertTrue(waitDismissingAlerts(for: allChip, timeout: 15),
+                  "The Inbox screen didn't render after the tap")
   }
 
   /// Poll-with-deadline helper for XCUITest lifecycle assertions.
-  /// Returns true the moment `app.state == target`; false if the
+  /// Returns true the moment `app.state` is one of the targets; false if the
   /// timeout elapses without a match.  250 ms granularity balances
   /// CPU cost against test latency — the transition typically lands
   /// in 1-3 s on a warm simulator, 3-5 s on a cold one.
   private func waitForAppState(
     _ app: XCUIApplication,
-    _ target: XCUIApplication.State,
+    _ targets: [XCUIApplication.State],
     timeout: TimeInterval = 10
   ) -> Bool {
     let deadline = Date(timeIntervalSinceNow: timeout)
     while Date() < deadline {
-      if app.state == target {
+      if targets.contains(app.state) {
         return true
       }
       Thread.sleep(forTimeInterval: 0.25)
@@ -198,52 +206,38 @@ final class SmokeUITests: XCTestCase {
     return "\(device.model)-iOS\(device.systemVersion)"
   }
 
-  /// Wait for the app to be in a "rendered root" state, dismissing
-  /// any SpringBoard alerts (Speech Recognition, Microphone,
-  /// Notifications) along the way.
+  /// Wait until the app has left the splash, dismissing system alerts
+  /// (Speech Recognition, Microphone, Notifications) along the way.
   ///
-  /// Two acceptance signals — match either:
-  ///   1. The "root-loaded" accessibility identifier (rendered by
-  ///      App.tsx post-authReady, persists for the full app
-  ///      lifetime).  Stable: not bound to splash-hold timing.
-  ///   2. "Nunba Companion" StaticText (rendered during splash
-  ///      and inside the LoadingScreen).  Compatibility fallback
-  ///      for older builds prior to the root-loaded marker.
-  ///
-  /// UIInterruptionMonitor is unreliable for alerts that appear
-  /// DURING a wait — they require a fresh app interaction to fire,
-  /// which polling provides.
+  /// The signal is App.tsx's "root-loaded" identifier, there from the end of
+  /// the splash on. The splash's own title is not one: it is up for 1.5 s,
+  /// and a slow machine that missed it waited here until the timeout.
   private func waitForRootText(_ app: XCUIApplication, timeout: TimeInterval) -> Bool {
-    let rootMarker = app.staticTexts["root-loaded"].firstMatch
-    let splashTitle = app.staticTexts["Nunba Companion"].firstMatch
-    let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-    let allowLabels = ["Allow", "OK", "Allow While Using App", "Allow Once"]
-    let denyLabels = ["Don't Allow"]
+    waitDismissingAlerts(
+      for: app.descendants(matching: .any)["root-loaded"].firstMatch, timeout: timeout)
+  }
 
+  /// UIInterruptionMonitor is unreliable for alerts that appear DURING a
+  /// wait (it needs a fresh app interaction to fire), so this polls.
+  private func waitDismissingAlerts(for element: XCUIElement, timeout: TimeInterval) -> Bool {
     let deadline = Date(timeIntervalSinceNow: timeout)
     while Date() < deadline {
-      // Fast path: either signal indicates the app has rendered
-      // its root.  We don't gate on isHittable because it returns
-      // false when an alert is on top, which is exactly the
-      // situation we're trying to recover from in the dismiss loop
-      // below.
-      if rootMarker.exists || splashTitle.exists {
-        return true
-      }
-
-      // Dismiss any SpringBoard alert by tapping the most permissive
-      // button we can find. Loop through likely labels.
-      for label in allowLabels + denyLabels {
-        let btn = springboard.buttons[label]
-        if btn.exists {
-          btn.tap()
-          break
-        }
-      }
-
+      if element.exists { return true }
+      dismissSystemAlert()
       Thread.sleep(forTimeInterval: 0.5)
     }
-    // One last check after timeout.
-    return rootMarker.exists || splashTitle.exists
+    return element.exists
+  }
+
+  /// Tap the most permissive button of the SpringBoard alert, if one is up.
+  private func dismissSystemAlert() {
+    let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    for label in ["Allow", "OK", "Allow While Using App", "Allow Once", "Don\u{2019}t Allow", "Don't Allow"] {
+      let button = springboard.buttons[label]
+      if button.exists {
+        button.tap()
+        return
+      }
+    }
   }
 }
